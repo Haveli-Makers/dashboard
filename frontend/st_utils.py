@@ -11,7 +11,7 @@ from streamlit.errors import StreamlitAuthError
 from yaml import SafeLoader
 
 from CONFIG import AUTH_SYSTEM_ENABLED, GOOGLE_ALLOWED_DOMAIN, GOOGLE_SSO_ENABLED
-from frontend.pages.permissions import main_page, private_pages, public_pages
+from frontend.pages.permissions import filter_sections, main_page, private_pages, public_pages
 
 
 def initialize_st_page(title: Optional[str] = None, icon: str = "🤖", layout: Layout = 'wide',
@@ -89,9 +89,28 @@ def load_servers() -> list[dict]:
             'username': BACKEND_API_USERNAME,
             'password': BACKEND_API_PASSWORD,
         }]
-    with open(servers_path) as f:
+    with open(servers_path, encoding='utf-8') as f:
         data = yaml.load(f, Loader=SafeLoader)
     return data.get('servers', [])
+
+
+SERVER_QUERY_PARAM = "server"
+
+
+def _init_selected_server_name(server_names: list[str]) -> None:
+    """Restore the selected server from the URL (survives page refresh), else default to the first one."""
+    if 'selected_server_name' in st.session_state or not server_names:
+        return
+    requested = st.query_params.get(SERVER_QUERY_PARAM)
+    st.session_state.selected_server_name = requested if requested in server_names else server_names[0]
+
+
+def sync_server_query_param() -> None:
+    """Keep the selected server in the URL so a refresh reloads the same server.
+    Must run after st.navigation(), since switching pages clears query params."""
+    selected_name = st.session_state.get('selected_server_name')
+    if selected_name and st.query_params.get(SERVER_QUERY_PARAM) != selected_name:
+        st.query_params[SERVER_QUERY_PARAM] = selected_name
 
 
 def render_server_selector():
@@ -100,17 +119,9 @@ def render_server_selector():
     if not servers:
         return
     server_names = [s['name'] for s in servers]
-    if 'selected_server_name' not in st.session_state:
-        st.session_state.selected_server_name = server_names[0]
+    _init_selected_server_name(server_names)
 
     def _on_server_change():
-        if 'backend_api_client' in st.session_state:
-            try:
-                if st.session_state.backend_api_client is not None:
-                    st.session_state.backend_api_client.__exit__(None, None, None)
-            except Exception:
-                pass
-            st.session_state.backend_api_client = None
         st.session_state.selected_server_name = st.session_state._server_selector
         st.cache_data.clear()
 
@@ -127,6 +138,8 @@ def render_server_selector():
 def _get_selected_server() -> dict:
     """Return the server config dict for the currently selected server."""
     servers = load_servers()
+    if servers:
+        _init_selected_server_name([s['name'] for s in servers])
     selected_name = st.session_state.get('selected_server_name')
     for s in servers:
         if s['name'] == selected_name:
@@ -137,6 +150,95 @@ def _get_selected_server() -> dict:
 def get_selected_server_config() -> dict:
     """Public helper: returns host, port, username, password for the active server."""
     return _get_selected_server()
+
+
+_CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$"}
+
+
+def get_currency_symbol() -> str:
+    """Currency symbol for the active server (set via `currency` in servers.yml, defaults to $)."""
+    code = (_get_selected_server().get('currency') or 'USD').upper()
+    return _CURRENCY_SYMBOLS.get(code, '$')
+
+
+def get_server_cache_key() -> str:
+    """Hashable id of the active server. st.cache_data is shared across sessions, so cached
+    backend data must be keyed by it."""
+    server = _get_selected_server()
+    return f"{server.get('name')}@{server.get('host')}:{server.get('port')}"
+
+
+USD_QUOTES = {"USDT", "USD", "USDC", "FDUSD", "BUSD", "TUSD", "DAI", "USDE"}
+INR_QUOTES = {"INR"}
+_DEFAULT_FX_PAIR = "USDT-INR"
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _fetch_fx_rate(server_key: str, connector_name: str, fx_pair: str):
+    """Fetch an FX mid-price from the exchange order book, falling back to the ticker."""
+    client = get_backend_api_client()
+    try:
+        book = client.market_data.get_order_book(
+            connector_name=connector_name,
+            trading_pair=fx_pair,
+            depth=1,
+        )
+        if isinstance(book, dict) and "data" in book:
+            book = book.get("data", {})
+        bids, asks = book.get("bids") or [], book.get("asks") or []
+        best_bid = float(bids[0]["price"]) if bids else 0
+        best_ask = float(asks[0]["price"]) if asks else 0
+        if best_bid > 0 and best_ask > 0:
+            return (best_bid + best_ask) / 2
+        if best_bid > 0 or best_ask > 0:
+            return best_bid or best_ask
+    except Exception:
+        pass
+
+    try:
+        price_response = client.market_data.get_prices(
+            connector_name=connector_name,
+            trading_pairs=[fx_pair],
+        )
+        if isinstance(price_response, dict):
+            data = (
+                price_response.get("data", {})
+                if price_response.get("status") == "success"
+                else price_response
+            )
+        else:
+            data = {}
+        price = data.get(fx_pair)
+        if price and float(price) > 0:
+            return float(price)
+    except Exception:
+        pass
+
+    return None
+
+
+def resolve_currency_and_rate(connector_name: Optional[str] = None):
+    """Resolve the display currency and quote -> display-currency rate."""
+    server = _get_selected_server()
+    currency_code = (server.get('currency') or 'USD').upper()
+
+    if currency_code != 'INR':
+        return '$', 1.0
+
+    fx_pair = _DEFAULT_FX_PAIR
+
+    rate = None
+    if connector_name:
+        try:
+            rate = _fetch_fx_rate(get_server_cache_key(), connector_name, fx_pair)
+        except Exception:
+            rate = None
+
+    if not rate:
+        if connector_name:
+            st.warning(f"Could not fetch {fx_pair} rate from {connector_name}; USD-quoted values are not converted.")
+        return '$', 1.0
+    return '₹', rate
 
 
 def start_google_login():
@@ -185,8 +287,9 @@ def get_backend_api_client():
     username = server.get('username', 'admin')
     password = server.get('password', 'admin')
 
-    # Use Streamlit session state to store singleton instance
-    if 'backend_api_client' not in st.session_state or st.session_state.backend_api_client is None:
+    clients = st.session_state.setdefault('backend_api_clients', {})
+    client_key = server.get('name', f"{host}:{port}")
+    if clients.get(client_key) is None:
         try:
             # Create and enter the client context
             # Ensure URL has proper protocol
@@ -203,31 +306,19 @@ def get_backend_api_client():
             # Initialize the client using context manager
             client.__enter__()
 
-            # Register cleanup function to properly exit the context manager
-            def cleanup_client():
-                _close_backend_api_client(client)
-                if st.session_state.get('backend_api_client') is client:
-                    st.session_state.backend_api_client = None
-
-            # Register cleanup with atexit and session state
-            atexit.register(_close_backend_api_client, client)
-            if 'cleanup_registered' not in st.session_state:
-                st.session_state.cleanup_registered = True
-                # Also register cleanup for session state changes
-                st.session_state.backend_api_client_cleanup = cleanup_client
-
             # Check Docker after initialization
             if not client.docker.is_running():
                 st.error("Docker is not running. Please make sure Docker is running.")
-                cleanup_client()  # Clean up before stopping
+                _close_backend_api_client(client)  # Clean up before stopping
                 st.stop()
 
-            st.session_state.backend_api_client = client
+            atexit.register(_close_backend_api_client, client)
+            clients[client_key] = client
         except Exception as e:
             st.error(f"Failed to initialize API client: {str(e)}")
             st.stop()
 
-    return st.session_state.backend_api_client
+    return clients[client_key]
 
 
 def _clear_google_auth_state():
@@ -245,11 +336,11 @@ def auth_system():
     visible_sections = _get_selected_server().get('visible_sections')
     if not AUTH_SYSTEM_ENABLED:
         render_server_selector()
-        return {
+        return filter_sections({
             "Main": main_page(),
-            **private_pages(visible_sections),
+            **private_pages(),
             **public_pages(),
-        }
+        }, visible_sections)
 
     _sync_google_login()
 
@@ -259,11 +350,11 @@ def auth_system():
             sign_out()
 
         st.sidebar.write(f'Welcome *{st.session_state.get("name", st.session_state.get("username", "User"))}*')
-        return {
+        return filter_sections({
             "Main": main_page(),
-            **private_pages(visible_sections),
+            **private_pages(),
             **public_pages(),
-        }
+        }, visible_sections)
 
     return {
         "Login": [st.Page("frontend/pages/login.py", title="Sign in", icon="🔒", url_path="login")],
