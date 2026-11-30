@@ -15,8 +15,9 @@ chose to monitor exchange accounts first, so the account page is the one in the 
 
 ## Pages
 
-- **Account Monitoring** (Trading Bots → Account Monitoring): one exchange account's balances, open orders, fills
-  and market data. It doesn't matter which bot or person acts on the account.
+- **Account Monitoring** (Trading Bots → Account Monitoring): one exchange account's balances, open orders (now and
+  on the price over time), fills, market data, and a chart comparing up to three of them. It doesn't matter which bot
+  or person acts on the account.
 - **Bot Monitoring** (hidden for now): per-bot health (running, hung, down, stopped), uptime and incidents, each order
   against the price, active orders, and PnL. Its code is in `frontend/pages/orchestration/bot_monitoring/`. To show it
   again, add its `st.Page` back to `frontend/pages/permissions.py`.
@@ -24,7 +25,7 @@ chose to monitor exchange accounts first, so the account page is the one in the 
 ## What it needs
 
 - An api-server with monitoring on (`INFLUXDB_ENABLED=true`), recent enough to have the account endpoints
-  (`/metrics/accounts`).
+  (`/metrics/accounts`, and `/metrics/account-order-history` for the orders chart and Compare).
 - `servers.yml` (or `BACKEND_API_*` in `CONFIG.py`) pointing at that api-server.
 - For Account Monitoring: hummingbot's `account_monitor` script running for each account. For Bot Monitoring: bots
   running with the `INFLUXDB_*` settings.
@@ -34,19 +35,38 @@ chose to monitor exchange accounts first, so the account page is the one in the 
 ## Using Account Monitoring
 
 1. Pick the account at the top. Each account monitor shows up as `<account name> · <exchange>`.
-2. Read the status line under it: when the monitor last wrote, and anything it couldn't read. A warning means the
-   monitor stopped (nothing new for over a minute) or the exchange refused a read.
-3. Pick the time range, from 15 minutes to 3 days. With **Live** on, the open tab refreshes every 10 seconds; turn it
-   off to read a table without it moving.
+2. Read the status line under it: how the monitor reads the account ("following the account's stream" with the
+   messages in the last minute and any reconnects, or "read over REST"), when it last checked over REST, and anything
+   it couldn't read. A warning means the monitor stopped (nothing new for over a minute over REST, over 150 s with the
+   stream, which checks every 60 s) or the exchange refused a read.
+3. Pick the time range, from 15 minutes to 3 days, and how often the open tab reads again: **Refresh** 2, 5 (the
+   default) or 10 seconds, or Off to read a table without it moving, or to zoom into a chart.
 4. The tabs:
-   - **Balances**: per asset, total, available, and the part held by open orders; below, one asset over time.
-   - **Open orders**: every open order on the account now, read from the exchange: pair, side, price, distance from
-     mid, amount, filled, value, how long it has been open, and its order ids. The client order id hints at who
-     placed it: on CoinDCX, our hummingbot bots' ids start with `haveli-`.
+   - **Balances**: per asset, total, available, and the part held by open orders; below, one asset's total and
+     available over time as steps, with the part held by open orders shaded between them.
+   - **Open orders**: first a chart of one pair: best bid and best ask with the spread shaded between them, each
+     order as a see-through line at its price from when it was seen open until it was filled or cancelled (a step
+     where its price changed), and fills as triangles. Hovering lists the orders open at that moment, nearest first,
+     with each one's distance from the best bid or ask and its amount. Below it, every open order on the account now:
+     pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids. The
+     client order id hints at who placed it: on CoinDCX, our hummingbot bots' ids start with `haveli-`.
    - **Fills**: the account's trades in the range, newest first, with a summary per pair (bought, spent, sold,
      received, fees).
    - **Market data**: the watched pairs' best bid, best ask and mid over time, spread, depth within 1% of mid, and
      how long ago the order book last changed.
+   - **Compare**: pick up to three series of one pair to see on one time axis. Prices (best bid, best ask, mid, buy
+     order prices, sell order prices, fill prices) share the top chart. Every other series (spread %, bid or ask
+     depth, seconds since the book changed, or an asset's total, available or in-orders balance) gets its own short
+     chart below it, on the same time axis, and one hover lists them all. No chart has two scales: two scales on one
+     chart make lines look related when they aren't.
+5. Reading the charts:
+   - Colours mean the same on every chart: bids and buys teal, asks and sells red, the account's own orders
+     see-through so the market reads first; balances blue (total), orange (available) and aqua (in orders).
+   - Prices and balances are steps: a value holds until it changes. Price ticks are round numbers; the hover gives the
+     pair's own decimals.
+   - The price axis fits the market and the orders within 2% of it. Orders further away are named under the chart,
+     and a double-click shows them (another brings the view back).
+   - To zoom, drag a box on the chart with Refresh set to Off: each refresh draws the charts anew and resets the view.
 
 Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 
@@ -61,9 +81,17 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 - **3 days per window**, the most InfluxDB 3 Core reads in one query.
 - **Open orders need exchange support.** Only exchanges whose connector can list an account's open orders fill that
   tab; today that's CoinDCX. Balances, fills and market data have wider support.
-- **Short-lived orders can be missed.** An order that lives shorter than the monitor's update interval (5 s by
-  default) may never show under Open orders. Its fills still show.
-- **Colours** were checked for colour-blind readers on the dark theme: buys teal, sells red.
+- **Short-lived orders can be missed over REST.** Without an account stream, an order that lives shorter than the
+  monitor's update interval (5 s by default) may never show under Open orders. Its fills still show. With the stream
+  (CoinDCX), every order change is written as it arrives.
+- **Orders chart and Compare cover the watched pairs.** The account monitor writes order rows and market data only
+  for the pairs in its config.
+- **Colours** were checked for colour-blind readers on the dark theme (each chart's colours against each other).
+- **A refresh resets a zoom.** Streamlit 1.62 identifies a chart by its whole figure, so new data means a new chart,
+  and plotly's way of keeping a zoom (`uirevision`) has nothing to keep. Zoom with Refresh off.
+- **Long ranges on a busy account are heavy.** A bot that edits its orders every few seconds (the CoinDCX account we
+  watch: about 5,600 order lines an hour) makes the orders chart and Compare's order prices read about 1.3 MB per
+  hour of range on every refresh. An hour draws in under a second; 6 hours and more are slow.
 
 ## Files
 

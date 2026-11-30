@@ -85,8 +85,15 @@ class MetricsRouter(BaseRouter):
                                params=self._params(account=account, exchange=exchange, minutes=minutes, end=end))
 
     async def get_account_orders(self, account: str, exchange: str) -> Dict[str, Any]:
-        """One account's open orders now, whoever placed them, with snapshot_age_s and the latest error."""
+        """One account's open orders now, whoever placed them, with the monitor's mode, checked_age_s and error."""
         return await self._get("/metrics/account-orders", params=self._params(account=account, exchange=exchange))
+
+    async def get_account_order_history(self, account: str, exchange: str, pair: str, minutes: int = 60,
+                                        end: End = None) -> Dict[str, Any]:
+        """One account's orders on one pair over the window: price, one segment per order and price, and fills."""
+        return await self._get("/metrics/account-order-history",
+                               params=self._params(account=account, exchange=exchange, pair=pair, minutes=minutes,
+                                                   end=end))
 
     async def get_fills(self, account: str, exchange: str, minutes: int = 1440, end: End = None,
                         pair: Optional[str] = None, limit: int = 500) -> List[Dict[str, Any]]:
