@@ -1,6 +1,7 @@
 import json
 import re
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 import streamlit as st
@@ -114,6 +115,25 @@ def strip_trailing_parenthetical(prompt, explicit_options=None):
     return label
 
 
+def _coerce_for_compare(value, annotation):
+    """Coerce a value to a comparable type based on the field's annotation."""
+    annotation = (annotation or "").lower()
+    text = str(value).strip()
+    if "bool" in annotation:
+        return text.lower() in ("true", "1", "yes", "on")
+    if "decimal" in annotation or "float" in annotation:
+        try:
+            return Decimal(text)
+        except (InvalidOperation, ValueError):
+            return text.lower()
+    if "int" in annotation:
+        try:
+            return int(Decimal(text))
+        except (InvalidOperation, ValueError):
+            return text.lower()
+    return text.lower()
+
+
 def is_field_visible(field_info, config_template, config, overrides=None):
     """Evaluate a field's visible_when conditions against the values chosen so far."""
     for other_field, allowed_values in (field_info.get("visible_when") or {}).items():
@@ -123,7 +143,10 @@ def is_field_visible(field_info, config_template, config, overrides=None):
             current = overrides[other_field]
         else:
             current = config_template.get(other_field, {}).get("default")
-        if str(current) not in [str(v) for v in allowed_values]:
+        annotation = config_template.get(other_field, {}).get("annotation", "")
+        current_value = _coerce_for_compare(current, annotation)
+        allowed = [_coerce_for_compare(v, annotation) for v in allowed_values]
+        if current_value not in allowed:
             return False
     return True
 
@@ -133,11 +156,16 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
     for field_name, field_info in config_template.items():
         if "prompt" not in field_info or field_info.get("show_on_dashboard") is False:
             continue
+
+        persist_key = f"{prefix}_{field_name}__persist"
+        if persist_key in st.session_state:
+            default = st.session_state[persist_key]
+        elif overrides and field_name in overrides:
+            default = overrides.get(field_name)
+        else:
+            default = field_info.get("default")
+
         if not is_field_visible(field_info, config_template, config, overrides):
-            continue
-        default = overrides.get(field_name, field_info.get("default")) if overrides else field_info.get("default")
-        visible_when = field_info.get("visible_when") or {}
-        if any(str(config.get(other, "")) not in [str(v) for v in values] for other, values in visible_when.items()):
             config[field_name] = default
             continue
         annotation = field_info.get("annotation", "")
@@ -160,6 +188,7 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
                 key=f"{prefix}_{field_name}"
             )
             config[field_name] = ",".join(selected)
+            st.session_state[persist_key] = config[field_name]
             continue
 
         if input_type == "select" and explicit_options:
@@ -171,6 +200,7 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
                 index=index,
                 key=f"{prefix}_{field_name}"
             )
+            st.session_state[persist_key] = config[field_name]
             continue
 
         if "int" in annotation:
@@ -192,6 +222,7 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
                 value=str(default) if default is not None else "",
                 key=f"{prefix}_{field_name}"
             )
+        st.session_state[persist_key] = config[field_name]
     return config
 
 
