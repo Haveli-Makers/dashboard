@@ -16,7 +16,6 @@ and an account monitor running.
 """
 import asyncio
 import math
-import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import aiohttp
@@ -61,19 +60,13 @@ class MonitoringError(Exception):
 
 
 def call(method: Callable, *args, **kwargs):
-    """
-    Calls a metrics endpoint. Any failure becomes a MonitoringError with a readable message.
-    The calls of one browser session take turns: on a click, Streamlit starts the new run while the previous one may
-    still wait for the api-server, and the API client's event loop can serve only one call at a time ("This event
-    loop is already running").
-    """
-    with st.session_state.setdefault("am_api_lock", threading.RLock()):
-        try:
-            return method(*args, **kwargs)
-        except aiohttp.ClientResponseError as e:
-            raise MonitoringError(explain(e.status, e.message)) from e
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            raise MonitoringError(f"The api-server did not answer: {str(e) or type(e).__name__}") from e
+    """Calls a metrics endpoint. Any failure becomes a MonitoringError with a readable message."""
+    try:
+        return method(*args, **kwargs)
+    except aiohttp.ClientResponseError as e:
+        raise MonitoringError(explain(e.status, e.message)) from e
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+        raise MonitoringError(f"The api-server did not answer: {str(e) or type(e).__name__}") from e
 
 
 def explain(status: int, message: str) -> str:

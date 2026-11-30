@@ -1,5 +1,6 @@
 """Synchronous wrapper for HummingbotAPIClient."""
 import asyncio
+import threading
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
 
@@ -67,6 +68,10 @@ class SyncHummingbotAPIClient:
         self._async_client: Optional[HummingbotAPIClient] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._created_loop: bool = False
+        # The loop this client creates serves one call at a time, but Streamlit can run a page in two threads at once:
+        # with fast reruns (the default), a click starts the new run while the previous one still waits for the API.
+        # Calls through the client take turns instead of failing with "This event loop is already running".
+        self._lock = threading.RLock()
 
         # Type hints for dynamically created attributes
         if TYPE_CHECKING:
@@ -110,7 +115,8 @@ class SyncHummingbotAPIClient:
 
         # Initialize based on whether we created the loop
         if self._created_loop:
-            self._loop.run_until_complete(self._async_client.init())
+            with self._lock:
+                self._loop.run_until_complete(self._async_client.init())
         else:
             # For existing loop, schedule coroutine as a task
             import concurrent.futures
@@ -135,7 +141,8 @@ class SyncHummingbotAPIClient:
         """Exit context manager and cleanup resources."""
         if self._async_client:
             if self._created_loop:
-                self._loop.run_until_complete(self._async_client.close())
+                with self._lock:
+                    self._loop.run_until_complete(self._async_client.close())
             else:
                 # For existing loop, use run_coroutine_threadsafe
                 import concurrent.futures
@@ -166,17 +173,19 @@ class SyncHummingbotAPIClient:
         for router_name in router_attrs:
             if hasattr(self._async_client, router_name):
                 async_router = getattr(self._async_client, router_name)
-                sync_router = SyncRouterWrapper(async_router, self._loop, self._created_loop)
+                sync_router = SyncRouterWrapper(async_router, self._loop, self._created_loop, self._lock)
                 setattr(self, router_name, sync_router)
 
 
 class SyncRouterWrapper:
     """Wrapper that converts async router methods to sync."""
 
-    def __init__(self, async_router: Any, loop: asyncio.AbstractEventLoop, created_loop: bool):
+    def __init__(self, async_router: Any, loop: asyncio.AbstractEventLoop, created_loop: bool,
+                 lock: Optional[threading.RLock] = None):
         self._async_router = async_router
         self._loop = loop
         self._created_loop = created_loop
+        self._lock = lock or threading.RLock()  # shared by all of a client's routers
 
     def __getattr__(self, name: str) -> Any:
         """Dynamically wrap async methods to be synchronous."""
@@ -185,8 +194,9 @@ class SyncRouterWrapper:
         if asyncio.iscoroutinefunction(attr):
             def sync_method(*args, **kwargs):
                 if self._created_loop:
-                    # We created the loop, so we can use run_until_complete
-                    return self._loop.run_until_complete(attr(*args, **kwargs))
+                    # We created the loop, so we can use run_until_complete, one call at a time
+                    with self._lock:
+                        return self._loop.run_until_complete(attr(*args, **kwargs))
                 else:
                     # Using existing loop, must use run_coroutine_threadsafe
                     import concurrent.futures
