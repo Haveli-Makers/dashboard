@@ -24,11 +24,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from frontend.components.live_plotly import live_plotly_chart
 from frontend.st_utils import get_backend_api_client, initialize_st_page
 
 TZ = "Asia/Kolkata"
 REFRESH = {"Off": None, "2 s": 2, "5 s": 5, "10 s": 10}
-RANGES = {"15 min": 15, "1 hour": 60, "6 hours": 360, "24 hours": 1440, "3 days": 4320}
+RANGES = {"5 min": 5, "15 min": 15, "1 hour": 60, "6 hours": 360, "24 hours": 1440, "3 days": 4320}
 # The monitor checks the account over REST every 60 s when it follows the stream, and every 5 s otherwise (the
 # defaults): this long without an update means it isn't running.
 STALE_S = {"stream": 150, "rest": 60}
@@ -43,15 +44,22 @@ ORDER_COLORS = {"BUY": "rgba(38, 166, 154, 0.6)", "SELL": "rgba(239, 83, 80, 0.6
 MID_COLOR = "#c3c2b7"
 SPREAD_FILL = "rgba(195, 194, 183, 0.12)"
 BALANCE_COLORS = {"total": "#3987e5", "available": "#d95926", "in_orders": "#199e70"}
-IN_ORDERS_FILL = "rgba(25, 158, 112, 0.18)"
 SERIES_COLORS = {"Spread %": "#3987e5", "Seconds since the order book changed": MID_COLOR,
                  "Bid depth within 1% (quote)": SIDE_COLORS["BUY"], "Ask depth within 1% (quote)": SIDE_COLORS["SELL"],
                  "Balance: total": BALANCE_COLORS["total"], "Balance: available": BALANCE_COLORS["available"],
                  "Balance: in orders": BALANCE_COLORS["in_orders"]}
 SURFACE = "#0e1117"  # the dark theme's background: the ring around fill markers
 CROSSHAIR = "rgba(250, 250, 250, 0.4)"
-# The price axis fits the market and the orders within this far of it; orders further away are named under the chart.
-NEAR_PCT = 2.0
+# "Price axis" on the order charts: how far the axis reaches beyond the market (best bid to best ask over the range),
+# in % of the mid. A smaller reach stretches the axis, spreading the lines apart; orders beyond it are named under the
+# chart. "All orders" fits every order and fill, however far.
+PRICE_VIEWS = {"All orders": None, "± 2%": 2.0, "± 1%": 1.0, "± 0.5%": 0.5, "± 0.2%": 0.2}
+# Mouse-wheel zoom on top of plotly's drag zoom (drag an axis's end to stretch that axis only). The charts are drawn by
+# live_plotly_chart, which keeps the reader's view through refreshes; a double-click goes back to the page's own view.
+CHART_CONFIG = {"scrollZoom": True, "displaylogo": False}
+# Points a balance chart is laid on, so the hover finds the balance in effect wherever the pointer is.
+BALANCE_GRID_POINTS = 400
+ORDER_LINES = ["best bid", "best ask", "buy orders", "sell orders", "buy fills", "sell fills"]
 HOVER_ORDERS = 5  # orders listed per side in the hover, nearest first
 
 
@@ -260,12 +268,16 @@ def fill_frame(rows) -> pd.DataFrame:
 
 # ------------------------------------------------------------------------------------------------------- charts
 # One look for every chart: 2 px lines, steps where a value holds until it changes, prices on round ticks with the
-# pair's decimals in the hover, and one hover per moment listing every series. A refresh resets a zoom: Streamlit
-# (1.62) draws a new chart whenever the figure changes, so uirevision can't keep it; Refresh "Off" is for zooming.
+# pair's decimals in the hover, and one hover per moment listing every series, wherever the pointer is.
+# st.plotly_chart (Streamlit 1.62) draws a new chart whenever the figure changes, which would undo the reader's zoom
+# on every refresh, so the charts go through live_plotly_chart: the same chart, updated in place, keeping the reader's
+# zoom and stretched axes. Lines are picked with chips above each chart and the price axis with "Price axis"; the
+# legend is only a key.
 
 def style(figure: go.Figure, height: int, revision: str, title: Optional[str] = None) -> go.Figure:
     figure.update_layout(height=height, margin=dict(l=0, r=0, t=40 if title else 26, b=0),
-                         legend=legend_below(height), hovermode="x unified", hoverlabel=dict(namelength=-1),
+                         legend=dict(**legend_below(height), itemclick=False, itemdoubleclick=False),
+                         hovermode="x unified", hoverdistance=-1, spikedistance=-1, hoverlabel=dict(namelength=-1),
                          uirevision=revision)
     if title:  # a title left unset, not empty: the page would print "undefined"
         figure.update_layout(title=title)
@@ -280,6 +292,22 @@ def price_axis(decimals: int, focus: Optional[List[float]] = None) -> Dict[str, 
     if focus:
         settings.update(range=focus, autorange=False)
     return settings
+
+
+def line_picker(options: Sequence[str], default: Sequence[str], key: str, label: str = "Lines") -> List[str]:
+    """Chips above a chart for the lines it draws. The choice stays through refreshes and tab switches."""
+    return list(st.pills(label, list(options), selection_mode="multi", default=list(default), key=key,
+                         persist_state="page") or [])
+
+
+def price_view_picker(key: str) -> Optional[float]:
+    """How far the price axis reaches beyond the market, in % of the mid (None: every order). It stays through
+    refreshes."""
+    choice = st.segmented_control(
+        "Price axis", list(PRICE_VIEWS), default="± 2%", required=True, key=key, persist_state="page",
+        help="How far the price axis reaches beyond the market (best bid to best ask). A smaller reach stretches the "
+             "axis; orders beyond it are named under the chart. All orders: every order, however far.")
+    return PRICE_VIEWS.get(choice, 2.0)
 
 
 def series_chart(times: pd.Series, lines: Sequence[Tuple[str, pd.Series, str, str, str]], title: str,
@@ -411,7 +439,7 @@ def add_fills(figure: go.Figure, fills: pd.DataFrame, decimals: int, base: str, 
         return
     for side, symbol in (("BUY", "triangle-up"), ("SELL", "triangle-down")):
         rows = fills[fills["side"] == side]
-        if rows.empty:
+        if rows.empty or side not in names:
             continue
         figure.add_trace(go.Scatter(
             x=rows["time"], y=rows["price"], mode="markers", name=names[side],
@@ -420,26 +448,26 @@ def add_fills(figure: go.Figure, fills: pd.DataFrame, decimals: int, base: str, 
             hovertemplate=f"%{{customdata}} {base} at %{{y:,.{decimals}f}}"))
 
 
-def price_focus(price: pd.DataFrame, segments: pd.DataFrame,
-                fills: pd.DataFrame) -> Tuple[Optional[List[float]], pd.DataFrame]:
-    """When some orders sit far from the market: the price axis's range (the market, and the orders and fills within
-    NEAR_PCT of it) and those far orders. Otherwise (None, no orders), and plotly fits everything."""
+def price_view(price: pd.DataFrame, segments: pd.DataFrame, fills: pd.DataFrame,
+               reach: Optional[float]) -> Tuple[Optional[List[float]], pd.DataFrame]:
+    """The price axis's range for a view: the market (best bid to best ask over the range) widened by `reach` % of the
+    mid at most, fitted to the orders and fills inside that; and the orders left outside. With reach None ("All
+    orders"), or no market, it is (None, no orders): plotly fits everything."""
     market = (pd.concat([price[column] for column in ("best_bid", "best_ask", "mid_price") if column in price])
               if not price.empty else pd.Series(dtype=float)).dropna()
-    if market.empty or segments.empty:
-        return None, segments.iloc[0:0]
+    nothing = segments.iloc[0:0]
+    if reach is None or market.empty:
+        return None, nothing
     low, high, reference = market.min(), market.max(), market.median()
-    margin = reference * NEAR_PCT / 100
-    near = (segments["price"] >= low - margin) & (segments["price"] <= high + margin)
-    far = segments[~near]
-    if far.empty:
-        return None, far
+    lowest, highest = low - reference * reach / 100, high + reference * reach / 100
+    prices = segments["price"] if not segments.empty else pd.Series(dtype=float)
+    near = (prices >= lowest) & (prices <= highest)
+    far = segments[~near] if not segments.empty else nothing
     fill_prices = fills["price"].dropna() if not fills.empty and "price" in fills else pd.Series(dtype=float)
-    fill_prices = fill_prices[(fill_prices >= low - margin) & (fill_prices <= high + margin)]
-    inside = pd.concat([market, segments.loc[near, "price"], fill_prices])
+    inside = pd.concat([market, prices[near], fill_prices[(fill_prices >= lowest) & (fill_prices <= highest)]])
     bottom, top = inside.min(), inside.max()
     pad = max((top - bottom) * 0.06, reference * 0.0005)
-    return [float(bottom - pad), float(top + pad)], far
+    return [float(max(bottom - pad, lowest)), float(min(top + pad, highest))], far
 
 
 def far_note(far: pd.DataFrame, price: pd.DataFrame, decimals: int) -> str:
@@ -458,8 +486,7 @@ def far_note(far: pd.DataFrame, price: pd.DataFrame, decimals: int) -> str:
         away = (f" ({'' if len(values) == 1 else 'the nearest '}{abs(values[0] / mid - 1) * 100:.1f}% {direction} mid)"
                 if mid else "")
         parts.append(f"{len(values)} {word} order{'s' if len(values) > 1 else ''} at {shown}{away}")
-    return ("Outside the view: " + "; ".join(parts) + ". Double-click the chart to see every order; with Refresh "
-            "on, the next refresh brings this view back.")
+    return "Outside the view: " + "; ".join(parts) + ". Pick \"All orders\" under Price axis to see them."
 
 
 # ------------------------------------------------------------------------------------------------------ views
@@ -517,29 +544,37 @@ def balances_view(metrics: Any, account: str, exchange: str, minutes: int):
     asset = st.selectbox("Asset over time", assets, key="am_balance_asset", persist_state="page")
     series = history[history["asset"] == asset].copy()
     series["time"] = local(series["time"])
-    st.plotly_chart(balance_figure(series, asset, f"balance-{account}-{exchange}-{asset}-{minutes}"), width="stretch",
-                    key="am_balance_chart")
-    st.caption("The total and what is available, as steps (a balance jumps when it changes; the last value in each "
-               "time step). The shaded part between them is held by open orders.")
+    lines = line_picker(["Total", "Available", "In orders"], ["Total"], "am_balance_lines")
+    if not lines:
+        st.caption("Pick a line to draw.")
+        return
+    revision = f"balance-{account}-{exchange}-{asset}-{minutes}"
+    live_plotly_chart(balance_figure(series, asset, lines, minutes, revision), "am_balance_chart", revision, CHART_CONFIG)
+    st.caption("Steps: a balance holds until it changes (the last value in each time step). Hover anywhere for the "
+               "balances at that moment; the axis fits the lines shown. \"In orders\" is the part held by open orders.")
 
 
-def balance_figure(series: pd.DataFrame, asset: str, revision: str) -> go.Figure:
-    """Total and available as steps, and the part held by open orders shaded between them."""
-    total, available = series["total"].map(num), series["available"].map(num)
-    in_orders = (total - available).clip(lower=0)
+def balance_figure(series: pd.DataFrame, asset: str, lines: Sequence[str], minutes: int, revision: str) -> go.Figure:
+    """The picked balances as steps, laid on a time grid so the hover gives the balance in effect at any moment.
+    The axis fits the lines shown; it isn't pulled down to 0."""
+    data = pd.DataFrame({"time": series["time"].astype("datetime64[ns]"), "total": series["total"].map(num),
+                         "available": series["available"].map(num)}).dropna(subset=["time"]).sort_values("time")
+    data["in_orders"] = (data["total"] - data["available"]).clip(lower=0)
+    end = now_local()
+    start = max(data["time"].min(), end - pd.Timedelta(minutes=minutes))
+    grid = pd.DataFrame({"time": pd.date_range(start, end, periods=BALANCE_GRID_POINTS).astype("datetime64[ns]")})
+    times = pd.concat([data[["time"]], grid]).drop_duplicates().sort_values("time")
+    filled = pd.merge_asof(times, data, on="time", direction="backward")
     figure = go.Figure()
-    figure.add_trace(go.Scatter(x=series["time"], y=available, mode="lines", name="Available",
-                                line=dict(color=BALANCE_COLORS["available"], width=2, shape="hv"),
-                                customdata=available.map(fmt_amount), hovertemplate=f"%{{customdata}} {asset}"))
-    figure.add_trace(go.Scatter(x=series["time"], y=total, mode="lines", name="Total",
-                                line=dict(color=BALANCE_COLORS["total"], width=2, shape="hv"),
-                                fill="tonexty", fillcolor=IN_ORDERS_FILL,
-                                customdata=list(zip(total.map(fmt_amount), in_orders.map(fmt_amount))),
-                                hovertemplate=f"%{{customdata[0]}} {asset} · in orders %{{customdata[1]}} {asset}"))
-    figure.add_trace(go.Scatter(x=[None], y=[None], mode="lines", name="In orders (shaded)", fill="toself",
-                                fillcolor=IN_ORDERS_FILL, line=dict(width=0, color=BALANCE_COLORS["in_orders"]),
-                                hoverinfo="skip"))
-    return style(figure, 300, revision, f"{asset} balance")
+    for name, column in (("Total", "total"), ("Available", "available"), ("In orders", "in_orders")):
+        if name in lines:
+            figure.add_trace(go.Scatter(x=filled["time"], y=filled[column], mode="lines", name=name,
+                                        line=dict(color=BALANCE_COLORS[column], width=2, shape="hv"),
+                                        customdata=filled[column].map(fmt_amount),
+                                        hovertemplate=f"%{{customdata}} {asset}"))
+    style(figure, 300, revision, f"{asset} balance")
+    figure.update_layout(showlegend=len(lines) > 1)
+    return figure
 
 
 def latest_mids(metrics: Any, exchange: str) -> Dict[str, float]:
@@ -560,19 +595,24 @@ def account_pairs(metrics: Any, exchange: str) -> List[str]:
         return []
 
 
-def orders_figure(price: pd.DataFrame, segments: pd.DataFrame, fills: pd.DataFrame, pair: str,
-                  revision: str) -> Tuple[go.Figure, str]:
-    """Best bid and ask with the spread between them, each order as a line at its price for as long as it was open,
-    the fills, and a hover listing the orders open at each moment. Returns the note about orders outside the view."""
+def orders_figure(price: pd.DataFrame, segments: pd.DataFrame, fills: pd.DataFrame, pair: str, revision: str,
+                  lines: Sequence[str] = tuple(ORDER_LINES), reach: Optional[float] = 2.0) -> Tuple[go.Figure, str]:
+    """The picked lines: best bid and ask with the spread between them, each order as a line at its price for as long
+    as it was open, the fills, and a hover listing the orders open at each moment. The price axis reaches `reach` %
+    beyond the market (None: everything). Returns the note about orders outside the view."""
     base = pair.split("-")[0]
     fallback = price_digits(price["mid_price"]) if "mid_price" in price else 2
     decimals = quoted_decimals(list(segments.get("price", [])) + list(fills.get("price", [])), fallback)
+    sides = {side: f"{word} orders" for side, word in (("BUY", "buy"), ("SELL", "sell")) if f"{word} orders" in lines}
+    fill_sides = {side: f"{word} fills" for side, word in (("BUY", "buy"), ("SELL", "sell")) if f"{word} fills" in lines}
+    shown = segments[segments["side"].isin(list(sides))] if not segments.empty else segments
+    shown_fills = fills[fills["side"].isin(list(fill_sides))] if not fills.empty and "side" in fills else fills.iloc[0:0]
     figure = go.Figure()
-    add_market(figure, price, decimals)
-    add_orders(figure, segments, {"BUY": "buy orders", "SELL": "sell orders"})
-    add_order_readout(figure, segments, price, decimals, base)
-    add_fills(figure, fills, decimals, base, {"BUY": "buy fills", "SELL": "sell fills"})
-    focus, far = price_focus(price, segments, fills)
+    add_market(figure, price, decimals, [key for key, name in (("bid", "best bid"), ("ask", "best ask")) if name in lines])
+    add_orders(figure, shown, sides)
+    add_order_readout(figure, shown, price, decimals, base, sides=list(sides))
+    add_fills(figure, shown_fills, decimals, base, fill_sides)
+    focus, far = price_view(price, shown, shown_fills, reach)
     style(figure, 440, revision, f"{pair}: the account's orders on the price")
     figure.update_layout(yaxis=price_axis(decimals, focus))
     return figure, far_note(far, price, decimals)
@@ -627,6 +667,14 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
     if not pairs:
         return
     pair = st.selectbox("Pair", pairs, key="am_orders_pair", persist_state="page")
+    left, right = st.columns([3, 2])
+    with left:
+        lines = line_picker(ORDER_LINES, ORDER_LINES[:4], "am_orders_lines")
+    with right:
+        reach = price_view_picker("am_orders_view")
+    if not lines:
+        st.caption("Pick a line to draw.")
+        return
     try:
         history = call(metrics.get_account_order_history, account=account, exchange=exchange, pair=pair,
                        minutes=minutes)
@@ -637,13 +685,14 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
     if price.empty and segments.empty:
         st.caption(f"No prices or orders for {pair} in this time range.")
         return
-    figure, note = orders_figure(price, segments, fill_frame(history.get("fills")), pair,
-                                 f"orders-{account}-{exchange}-{pair}-{minutes}")
-    st.plotly_chart(figure, width="stretch", key="am_orders_chart")
+    revision = f"orders-{account}-{exchange}-{pair}-{minutes}-{reach}"
+    figure, note = orders_figure(price, segments, fill_frame(history.get("fills")), pair, revision, lines, reach)
+    live_plotly_chart(figure, "am_orders_chart", revision, CHART_CONFIG)
     st.caption("Each line is an order at its price, from when it was seen open until it was filled or cancelled; a "
                "step is a price change. Triangles are fills. Hover anywhere for the orders open at that moment and "
-               "how far each is from the best bid or ask. To zoom in, set Refresh to Off: a refresh redraws the chart."
-               + sampling_note(every))
+               "how far each is from the best bid or ask. Price axis stretches the price axis; so does dragging an "
+               "axis's end, a box or the mouse wheel, and your view stays through refreshes (double-click to go "
+               "back)." + sampling_note(every))
     if note:
         st.caption(note)
 
@@ -727,28 +776,36 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
         return
     digits = price_digits(series["mid_price"])
     revision = f"market-{exchange}-{pair}-{minutes}"
-    figure = go.Figure()
-    add_market(figure, series, digits, show=("bid", "ask", "mid"))
-    style(figure, 320, revision, "Best bid, best ask and mid")
-    figure.update_layout(yaxis=price_axis(digits))
-    st.plotly_chart(figure, width="stretch", key="am_price_chart")
+    lines = line_picker(["best bid", "best ask", "mid"], ["best bid", "best ask"], "am_market_lines")
+    if lines:
+        figure = go.Figure()
+        add_market(figure, series, digits, [key for key, name in (("bid", "best bid"), ("ask", "best ask"), ("mid", "mid"))
+                                            if name in lines])
+        style(figure, 320, revision, "Best bid, best ask and mid")
+        figure.update_layout(yaxis=price_axis(digits), showlegend=len(lines) > 1)
+        live_plotly_chart(figure, "am_price_chart", f"{revision}-price", CHART_CONFIG)
     quote = pair.split("-")[-1]
     column = lambda name: series[name] if name in series else pd.Series([None] * len(series))  # noqa: E731
+    depth = line_picker(["bids within 1%", "asks within 1%"], ["bids within 1%", "asks within 1%"], "am_depth_lines",
+                        label="Depth lines")
     left, right = st.columns(2)
     with left:
-        st.plotly_chart(series_chart(series["time"], [("spread", column("spread_pct"), SERIES_COLORS["Spread %"], "hv",
-                                                       "%{y:.4f}%")], "Spread %", f"{revision}-spread"),
-                        width="stretch", key="am_spread_chart")
-        age_chart = series_chart(series["time"], [("seconds", column("book_age_s"), MID_COLOR, "linear", "%{y:.1f} s")],
-                                 "Seconds since the order book last changed", f"{revision}-age")
-        st.plotly_chart(age_chart.update_yaxes(rangemode="tozero"), width="stretch", key="am_age_chart")
+        live_plotly_chart(series_chart(series["time"], [("spread", column("spread_pct"), SERIES_COLORS["Spread %"], "hv",
+                                                         "%{y:.4f}%")], "Spread %", f"{revision}-spread"),
+                          "am_spread_chart", f"{revision}-spread", CHART_CONFIG)
     with right:
-        st.plotly_chart(series_chart(series["time"], [
+        depth_lines = [line for line in (
             ("bids within 1%", column("bid_depth_1pct"), SIDE_COLORS["BUY"], "hv", f"%{{y:,.0f}} {quote}"),
-            ("asks within 1%", column("ask_depth_1pct"), SIDE_COLORS["SELL"], "hv", f"%{{y:,.0f}} {quote}")],
-            "Depth within 1% of mid (quote)", f"{revision}-depth"), width="stretch", key="am_depth_chart")
+            ("asks within 1%", column("ask_depth_1pct"), SIDE_COLORS["SELL"], "hv", f"%{{y:,.0f}} {quote}"))
+            if line[0] in depth]
+        if depth_lines:
+            live_plotly_chart(series_chart(series["time"], depth_lines, "Depth within 1% of mid (quote)",
+                                           f"{revision}-depth"), "am_depth_chart", f"{revision}-depth", CHART_CONFIG)
+    ages = column("book_age_s").map(num).dropna()
+    book = (f" The order book last changed {duration(ages.iloc[-1])} ago; the longest it stayed unchanged in this "
+            f"range: {duration(ages.max())}." if not ages.empty else "")
     st.caption("From the live order book the account monitor keeps for each watched pair: written whenever it changes "
-               "(CoinDCX sends a new one about every 3 s), and at least every 10 s.")
+               "(CoinDCX sends a new one about every 3 s), and at least every 10 s." + book)
 
 
 MARKET_COLUMNS = {"Best bid": "best_bid", "Best ask": "best_ask", "Mid price": "mid_price", "Spread %": "spread_pct",
@@ -789,12 +846,13 @@ def compare_view(metrics: Any, account: str, exchange: str, minutes: int):
         assets = sorted(balances["asset"].unique()) if not balances.empty else []
         if assets:
             asset = st.selectbox("Asset", assets, key="am_compare_asset", persist_state="page")
-    revision = f"compare-{account}-{exchange}-{pair}-{asset}-{minutes}-{'|'.join(picked)}"
-    figure, note = compare_figure(picked, pair or "", market, history, balances, asset, revision)
+    reach = price_view_picker("am_compare_view") if any(name in PRICE_SERIES for name in picked) else None
+    revision = f"compare-{account}-{exchange}-{pair}-{asset}-{minutes}-{reach}-{'|'.join(picked)}"
+    figure, note = compare_figure(picked, pair or "", market, history, balances, asset, revision, reach)
     if not figure.data:
         st.info("Nothing to draw for these series in this time range.")
         return
-    st.plotly_chart(figure, width="stretch", key="am_compare_chart")
+    live_plotly_chart(figure, "am_compare_chart", revision, CHART_CONFIG)
     st.caption(f"{pair or ''} over the time range. Prices share the top chart; every other series has its own chart "
                "below it, on the same time axis. Hover anywhere for every series at that moment."
                + sampling_note(history.get("sampled_every_s") if needs_orders else None))
@@ -803,7 +861,8 @@ def compare_view(metrics: Any, account: str, exchange: str, minutes: int):
 
 
 def compare_figure(picked: List[str], pair: str, market: pd.DataFrame, history: Dict[str, Any],
-                   balances: pd.DataFrame, asset: Optional[str], revision: str) -> Tuple[go.Figure, str]:
+                   balances: pd.DataFrame, asset: Optional[str], revision: str,
+                   reach: Optional[float] = 2.0) -> Tuple[go.Figure, str]:
     """The Compare chart: a panel of prices, then one short panel per other series, stacked on one time axis."""
     base, quote = (pair.split("-") + ["", ""])[:2]
     price = market if not market.empty else price_frame(history.get("price"))
@@ -826,7 +885,7 @@ def compare_figure(picked: List[str], pair: str, market: pd.DataFrame, history: 
         add_order_readout(panel, shown, price, decimals, base, sides=list(sides))
         if "Fill prices" in prices:
             add_fills(panel, fills, decimals, base, {"BUY": "Fill prices (buy)", "SELL": "Fill prices (sell)"})
-        focus, far = price_focus(price, shown, fills if "Fill prices" in prices else fills.iloc[0:0])
+        focus, far = price_view(price, shown, fills if "Fill prices" in prices else fills.iloc[0:0], reach)
         note = far_note(far, price, decimals)
         if panel.data:
             panels.append((f"{pair} prices", list(panel.data), True))

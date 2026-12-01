@@ -19,19 +19,20 @@ reads everything through the api-server's `/metrics` endpoints. Times are IST.
 
 Pick the account at the top. The line under it says how its monitor reads the account (following its stream, or over
 REST), when it last checked, and what it couldn't read. **Refresh** sets how often the open tab reads again (2, 5 or 10
-seconds, or Off to keep it still, for reading and for zooming into a chart); the time range (15 minutes to 3 days)
-applies to every tab.
+seconds, or Off to keep it still); the time range (5 minutes to 3 days) applies to every tab.
 
 - **Balances**: what the account holds now per asset (total, available, and the part held by open orders), and one
-  asset's total and available over time, with the part held by open orders shaded between them.
+  asset over time: Total at first, with Available and In orders as chips to add.
 - **Open orders**: a chart of one pair over the time range: best bid and best ask with the spread shaded between
   them, each of the account's orders as a see-through line at its price from when it was seen open until it was filled
-  or cancelled (a step where its price changed), and fills as triangles. Hovering lists the orders open at that moment,
+  or cancelled (a step where its price changed), and fills as triangles (off at first). Hovering lists the orders open
+  at that moment,
   nearest first, each with its distance from the best bid or ask and its amount. Then every open order on the account
   now: pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids.
 - **Fills**: the account's trades in the time range, newest first, with a summary per pair (bought, sold, fees).
-- **Market data**: the watched pairs' order books over time: best bid, best ask and mid (the spread shaded), spread,
-  depth within 1% of mid, and how long ago the book last changed.
+- **Market data**: the watched pairs' order books over time: best bid and best ask with the spread shaded (mid as a
+  chip to add), spread, and depth within 1% of mid. A line says when the book last changed and the longest it stayed
+  unchanged in the range.
 - **Compare**: up to three series of one pair on one time axis, for example best bid and ask against the account's
   buy order prices. Prices (best bid, best ask, mid, buy and sell order prices, fill prices) share the top chart; every
   other series (spread, depth, book age, or one asset's balance) gets its own short chart below it, and one hover
@@ -43,9 +44,18 @@ applies to every tab.
   so the market's lines read first. They were checked for colour-blind readers on the dark theme.
 - Prices and balances are drawn as steps: a value holds until it changes.
 - One hover per moment lists every series at that time, with prices in the pair's own decimals.
-- The price axis fits the market and the orders within 2% of it. Orders further away are named under the chart;
-  double-click the chart to see them, and again to come back.
-- To zoom (drag a box on the chart), set Refresh to Off first: each refresh redraws the charts and resets the view.
+- Each chart starts minimal. The chips above it ("Lines") add or remove lines, and the choice stays through
+  refreshes and tab switches. The legend under a chart is only a key.
+- On the order charts (Open orders, and Compare's prices), **Price axis** stretches the price axis: it reaches 2% beyond
+  the market at first (from the lowest best bid to the highest best ask in the range); ± 1%, ± 0.5% and ± 0.2% stretch
+  it further, spreading the lines apart; All orders fits every order. Orders outside the view are named under the
+  chart. The choice stays through refreshes. To stretch time, pick a shorter range (down to 5 minutes).
+- The hover answers wherever the pointer is, with the values in effect at that moment.
+- Inside a chart, drag a box to zoom, drag the end of an axis to stretch just that axis (the middle of an axis pans
+  it), or use the mouse wheel. Your view stays through refreshes and tab switches while new data keeps coming in;
+  double-click to go back to the page's view. Changing the pair, time range or Price axis starts from the page's view.
+- The charts are drawn by `frontend/components/live_plotly`, which keeps each chart on the page and updates it in place
+  (Streamlit's own chart would be drawn anew on every refresh, losing the zoom).
 
 ## Limits
 

@@ -39,21 +39,22 @@ chose to monitor exchange accounts first, so the account page is the one in the 
    messages in the last minute and any reconnects, or "read over REST"), when it last checked over REST, and anything
    it couldn't read. A warning means the monitor stopped (nothing new for over a minute over REST, over 150 s with the
    stream, which checks every 60 s) or the exchange refused a read.
-3. Pick the time range, from 15 minutes to 3 days, and how often the open tab reads again: **Refresh** 2, 5 (the
-   default) or 10 seconds, or Off to read a table without it moving, or to zoom into a chart.
+3. Pick the time range, from 5 minutes to 3 days, and how often the open tab reads again: **Refresh** 2, 5 (the
+   default) or 10 seconds, or Off to read a table without it moving.
 4. The tabs:
-   - **Balances**: per asset, total, available, and the part held by open orders; below, one asset's total and
-     available over time as steps, with the part held by open orders shaded between them.
+   - **Balances**: per asset, total, available, and the part held by open orders; below, one asset over time as
+     steps: Total at first, with Available and In orders as chips to add. The axis fits the lines shown.
    - **Open orders**: first a chart of one pair: best bid and best ask with the spread shaded between them, each
      order as a see-through line at its price from when it was seen open until it was filled or cancelled (a step
-     where its price changed), and fills as triangles. Hovering lists the orders open at that moment, nearest first,
+     where its price changed), and fills as triangles (off at first). Hovering lists the orders open at that moment,
+     nearest first,
      with each one's distance from the best bid or ask and its amount. Below it, every open order on the account now:
      pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids. The
      client order id hints at who placed it: on CoinDCX, our hummingbot bots' ids start with `haveli-`.
    - **Fills**: the account's trades in the range, newest first, with a summary per pair (bought, spent, sold,
      received, fees).
-   - **Market data**: the watched pairs' best bid, best ask and mid over time, spread, depth within 1% of mid, and
-     how long ago the order book last changed.
+   - **Market data**: the watched pairs' best bid and best ask over time (mid as a chip to add), spread, and depth
+     within 1% of mid; a line says when the order book last changed and the longest it stayed unchanged in the range.
    - **Compare**: pick up to three series of one pair to see on one time axis. Prices (best bid, best ask, mid, buy
      order prices, sell order prices, fill prices) share the top chart. Every other series (spread %, bid or ask
      depth, seconds since the book changed, or an asset's total, available or in-orders balance) gets its own short
@@ -64,9 +65,14 @@ chose to monitor exchange accounts first, so the account page is the one in the 
      see-through so the market reads first; balances blue (total), orange (available) and aqua (in orders).
    - Prices and balances are steps: a value holds until it changes. Price ticks are round numbers; the hover gives the
      pair's own decimals.
-   - The price axis fits the market and the orders within 2% of it. Orders further away are named under the chart,
-     and a double-click shows them (another brings the view back).
-   - To zoom, drag a box on the chart with Refresh set to Off: each refresh draws the charts anew and resets the view.
+   - Each chart starts minimal; the chips above it ("Lines") add or remove lines, and the choice stays through
+     refreshes and tab switches. The legend is only a key.
+   - **Price axis** (Open orders, Compare) stretches the price axis: 2% beyond the market at first, then ± 1%, ± 0.5%
+     and ± 0.2% spread the lines further apart; All orders fits every order. Orders outside the view are named under
+     the chart. To stretch time, pick a shorter range (down to 5 minutes).
+   - The hover answers wherever the pointer is, with the values in effect at that moment.
+   - Inside a chart: drag a box to zoom, drag an axis's end to stretch that axis, or use the mouse wheel. Your view
+     stays through refreshes and tab switches; double-click goes back to the page's view.
 
 Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 
@@ -87,8 +93,10 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 - **Orders chart and Compare cover the watched pairs.** The account monitor writes order rows and market data only
   for the pairs in its config.
 - **Colours** were checked for colour-blind readers on the dark theme (each chart's colours against each other).
-- **A refresh resets a zoom.** Streamlit 1.62 identifies a chart by its whole figure, so new data means a new chart,
-  and plotly's way of keeping a zoom (`uirevision`) has nothing to keep. Zoom with Refresh off.
+- **Charts are drawn by our own component** (`frontend/components/live_plotly`). Streamlit 1.62's `st.plotly_chart`
+  identifies a chart by its whole figure, so new data means a brand-new chart and the reader's zoom is lost on every
+  refresh. The component keeps the chart and updates it in place (Plotly.react), and lays the reader's view over each
+  update. It uses plotly.js from the installed plotly package, so nothing loads from the internet.
 - **Long ranges show sampled orders.** From 1 hour up, the api-server sends each order once per step (10 s for an
   hour, 1 minute for 6 hours, 4 minutes for 24 hours, 12 minutes for 3 days) instead of every change: the CoinDCX
   account we watch writes about 25,000 order rows an hour, far too many to send and draw on every refresh. An order
@@ -97,6 +105,7 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 ## Files
 
 - `frontend/pages/orchestration/account_monitoring/` (`app.py`, `README.md`): the Account Monitoring page.
+- `frontend/components/live_plotly/` (`__init__.py`, `index.html`): the chart component that keeps the reader's view.
 - `frontend/pages/orchestration/bot_monitoring/` (`app.py`, `README.md`): the hidden Bot Monitoring page.
 - `frontend/pages/permissions.py`: which pages are in the menu.
 - `api_client/routers/metrics.py`: the API client for `/metrics`.
