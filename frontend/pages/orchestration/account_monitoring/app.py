@@ -191,6 +191,63 @@ def segment_frame(rows) -> pd.DataFrame:
     return segments.dropna(subset=["price"]).reset_index(drop=True)
 
 
+def local_epoch(values) -> pd.Series:
+    """Epoch seconds in IST, without the zone, like local()."""
+    times = pd.to_datetime(pd.Series(values, dtype="float64"), unit="s", utc=True)
+    return times.dt.tz_convert(TZ).dt.tz_localize(None)
+
+
+def sampled_segment_frame(orders, every: int, until: Optional[str]) -> pd.DataFrame:
+    """
+    Orders the api-server sampled (one point per time step while open, for long windows) as segments, so the chart
+    draws them as it draws exact ones: a price holds until the order's next point with another price. An order with
+    no point in the next step closed within it, unless that step reaches the window's end, where it is still open.
+    """
+    end_of_window = pd.Timestamp(until).timestamp() if until else None
+    rows = []
+    for order in orders or []:
+        points = [point for point in order.get("points") or [] if len(point) >= 2 and num(point[1]) is not None]
+        start = None
+        for index, (when, price, *rest) in enumerate(points):
+            start = when if start is None else start
+            following = points[index + 1] if index + 1 < len(points) else None
+            joined = following is not None and following[0] - when <= every
+            if joined and following[1] == price:
+                continue  # the same price goes on into the next step
+            if joined:
+                end, outcome = following[0], "repriced"
+            elif end_of_window is not None and when + every >= end_of_window:
+                end, outcome = end_of_window, "open"
+            else:
+                end, outcome = when + every, "closed"
+            rows.append({"order_id": order.get("order_id"), "side": order.get("side"), "price": price,
+                         "amount": rest[0] if rest else None, "start": start, "end": end, "outcome": outcome})
+            start = None
+    segments = pd.DataFrame(rows)
+    if not segments.empty:
+        segments["start"], segments["end"] = local_epoch(segments["start"]), local_epoch(segments["end"])
+        for column in ("price", "amount"):
+            segments[column] = pd.to_numeric(segments[column], errors="coerce")
+    return segments
+
+
+def history_segments(history: Dict[str, Any]) -> Tuple[pd.DataFrame, Optional[int]]:
+    """An order history's orders as segments, and the sampling step when the api-server sampled them."""
+    every = history.get("sampled_every_s")
+    if not every:
+        return segment_frame(history.get("segments")), None
+    return sampled_segment_frame(history.get("orders"), int(every), history.get("until")), int(every)
+
+
+def sampling_note(every: Optional[int]) -> str:
+    """Says that the orders are drawn from samples, on long ranges."""
+    if not every:
+        return ""
+    step = f"{every // 60} min" if every >= 60 and every % 60 == 0 else f"{every} s"
+    return (f" Orders are sampled every {step} on this range (each order's price at the end of every {step}): the "
+            "account changes its orders too often to draw every change over hours.")
+
+
 def fill_frame(rows) -> pd.DataFrame:
     fills = frame(rows)
     if not fills.empty:
@@ -576,7 +633,7 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
     except MonitoringError as e:
         st.error(str(e))
         return
-    price, segments = price_frame(history.get("price")), segment_frame(history.get("segments"))
+    price, (segments, every) = price_frame(history.get("price")), history_segments(history)
     if price.empty and segments.empty:
         st.caption(f"No prices or orders for {pair} in this time range.")
         return
@@ -585,7 +642,8 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
     st.plotly_chart(figure, width="stretch", key="am_orders_chart")
     st.caption("Each line is an order at its price, from when it was seen open until it was filled or cancelled; a "
                "step is a price change. Triangles are fills. Hover anywhere for the orders open at that moment and "
-               "how far each is from the best bid or ask. To zoom in, set Refresh to Off: a refresh redraws the chart.")
+               "how far each is from the best bid or ask. To zoom in, set Refresh to Off: a refresh redraws the chart."
+               + sampling_note(every))
     if note:
         st.caption(note)
 
@@ -738,7 +796,8 @@ def compare_view(metrics: Any, account: str, exchange: str, minutes: int):
         return
     st.plotly_chart(figure, width="stretch", key="am_compare_chart")
     st.caption(f"{pair or ''} over the time range. Prices share the top chart; every other series has its own chart "
-               "below it, on the same time axis. Hover anywhere for every series at that moment.")
+               "below it, on the same time axis. Hover anywhere for every series at that moment."
+               + sampling_note(history.get("sampled_every_s") if needs_orders else None))
     if note:
         st.caption(note)
 
@@ -748,7 +807,7 @@ def compare_figure(picked: List[str], pair: str, market: pd.DataFrame, history: 
     """The Compare chart: a panel of prices, then one short panel per other series, stacked on one time axis."""
     base, quote = (pair.split("-") + ["", ""])[:2]
     price = market if not market.empty else price_frame(history.get("price"))
-    segments, fills = segment_frame(history.get("segments")), fill_frame(history.get("fills"))
+    (segments, _), fills = history_segments(history), fill_frame(history.get("fills"))
     fallback = price_digits(price["mid_price"]) if "mid_price" in price else 2
     decimals = quoted_decimals(list(segments.get("price", [])) + list(fills.get("price", [])), fallback)
     panels: List[Tuple[str, List[Any], bool]] = []  # (title, traces, whether it is the price panel)

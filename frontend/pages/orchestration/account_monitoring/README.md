@@ -55,9 +55,10 @@ applies to every tab.
   exchanges show the tab empty until theirs is added.
 - The orders chart and Compare cover the watched pairs only: the account monitor writes orders and market data for
   those.
-- A busy account makes long ranges heavy: a bot that edits its orders every few seconds (the CoinDCX account we watch:
-  about 5,600 order lines an hour) makes the orders chart read about 1.3 MB per hour of range on every refresh. Up to
-  an hour it draws in under a second; 6 hours and more are slow.
+- From 1 hour up, the orders chart and Compare's order prices show each order sampled on a fixed step (10 s for an
+  hour, 1 minute for 6 hours, 4 minutes for 24 hours, 12 minutes for 3 days): a busy account changes its orders too
+  often to send and draw every change (the CoinDCX account we watch writes about 25,000 order rows an hour). An order
+  that lives shorter than one step may not show. 15 minutes shows every change.
 - At most 3 days per window: InfluxDB 3 Core reads about 72 hours of a table in one query.
 
 The Bot Monitoring page (bot health, orders per bot, PnL) is hidden from the menu for now; its code stays in

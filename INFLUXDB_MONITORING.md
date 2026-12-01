@@ -89,9 +89,10 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 - **Colours** were checked for colour-blind readers on the dark theme (each chart's colours against each other).
 - **A refresh resets a zoom.** Streamlit 1.62 identifies a chart by its whole figure, so new data means a new chart,
   and plotly's way of keeping a zoom (`uirevision`) has nothing to keep. Zoom with Refresh off.
-- **Long ranges on a busy account are heavy.** A bot that edits its orders every few seconds (the CoinDCX account we
-  watch: about 5,600 order lines an hour) makes the orders chart and Compare's order prices read about 1.3 MB per
-  hour of range on every refresh. An hour draws in under a second; 6 hours and more are slow.
+- **Long ranges show sampled orders.** From 1 hour up, the api-server sends each order once per step (10 s for an
+  hour, 1 minute for 6 hours, 4 minutes for 24 hours, 12 minutes for 3 days) instead of every change: the CoinDCX
+  account we watch writes about 25,000 order rows an hour, far too many to send and draw on every refresh. An order
+  that lives shorter than one step may not show; 15 minutes shows every change. The chart's caption says the step.
 
 ## Files
 
