@@ -8,7 +8,7 @@ End = Optional[Union[str, datetime]]
 
 class MetricsRouter(BaseRouter):
     """
-    Monitoring: what bots, account monitors, the market recorder and the API's bot health watcher store in InfluxDB.
+    Monitoring: what bots, account monitors and the API's bot health watcher store in InfluxDB.
     Windows are in minutes (5 to 4320, the most InfluxDB 3 Core reads in one query) and end at `end` (UTC) or now.
     Every endpoint except get_health answers 503 while monitoring is off on the API (INFLUXDB_ENABLED).
     """
@@ -63,7 +63,7 @@ class MetricsRouter(BaseRouter):
         return await self._get("/metrics/ladder", params=self._params(bot=bot, exchange=exchange, pair=pair))
 
     async def get_markets(self) -> List[Dict[str, Any]]:
-        """Markets the market recorder sampled in the last day."""
+        """Markets with order book samples in the last day."""
         return await self._get("/metrics/markets")
 
     async def get_feeds(self) -> List[Dict[str, Any]]:

@@ -118,5 +118,4 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 | "The api-server can't reach InfluxDB" | InfluxDB is down or `INFLUXDB_URL` is wrong on the api-server |
 | "No account monitor has written in the last day" | Start hummingbot's `account_monitor` script for the account |
 | "This api-server has no account monitoring endpoints" | The api-server is older than the account endpoints; update it |
-| "Reload this browser tab" | The browser session started before these pages existed; reload it |
 | "The account monitor hasn't written for …" | The monitor stopped, or can't reach InfluxDB; check its terminal or `status` |

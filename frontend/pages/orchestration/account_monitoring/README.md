@@ -29,7 +29,8 @@ seconds, or Off to keep it still); the time range (5 minutes to 3 days) applies 
   at that moment,
   nearest first, each with its distance from the best bid or ask and its amount. Then every open order on the account
   now: pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids.
-- **Fills**: the account's trades in the time range, newest first, with a summary per pair (bought, sold, fees).
+- **Fills**: the account's trades in the time range, newest first, with a summary per pair (bought, spent, sold,
+  received, fees).
 - **Market data**: the watched pairs' order books over time: best bid and best ask with the spread shaded (mid as a
   chip to add), spread, and depth within 1% of mid. A line says when the book last changed and the longest it stayed
   unchanged in the range.

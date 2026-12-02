@@ -3,6 +3,8 @@
 Live health, orders and PnL of the bots, from what they write to InfluxDB. The page reads it through the
 api-server's `/metrics` endpoints; it doesn't talk to InfluxDB or the bots itself. Times are IST.
 
+The page is hidden from the menu for now. To show it, add its `st.Page` back to `frontend/pages/permissions.py`.
+
 ## What it needs
 
 - An api-server with bot monitoring on: run `make monitoring` in the api-server folder, add the lines it prints to
@@ -29,7 +31,7 @@ Only the open tab asks the api-server for data. With **Live** on, it refreshes e
 - **PnL**: global, realized and unrealized PnL and volume per bot and controller. Only V2 bots (with controllers)
   report PnL. Values are in each pair's quote currency.
 - **Market data**: order book health per market (mid, spread, depth, seconds since the book last changed), from the
-  market recorder. Empty until the recorder runs.
+  account monitors.
 
 ## Limits
 

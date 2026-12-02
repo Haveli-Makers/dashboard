@@ -5,7 +5,7 @@ Bot Monitoring: what the bots write to InfluxDB, read through the api-server's /
   Orders vs price  one bot: its bid/ask and mid, each order as a line from placed to filled or cancelled, its fills
                    (partial and final) and grid reference, and its open orders and PnL right now
   PnL              PnL and volume per bot and controller
-  Market data      order book health per market, from the market recorder
+  Market data      order book health per market, from the account monitors
 
 Times are IST. Needs an api-server with bot monitoring on (INFLUXDB_ENABLED); see the api-server README.
 """
@@ -684,10 +684,10 @@ def market_view(metrics: Any, minutes: int):
         st.error(str(e))
         return
     if not markets and feeds.empty:
-        st.info("No market data in the last day. It comes from the market recorder, which samples live public order "
-                "books every second, with no bot involved. It isn't running on this server.")
+        st.info("No market data in the last day. It comes from account monitors (hummingbot's account_monitor "
+                "script), which sample their pairs' order books.")
         return
-    st.caption("Sampled every second from live public order books by the market recorder, with no bot involved.")
+    st.caption("Order book samples from the account monitors: written when a book changes, and at least every 10 s.")
     if not feeds.empty:
         feeds = feeds.sort_values(["exchange", "pair"])
         sample_ages = feeds["sample_age_s"] if "sample_age_s" in feeds else [None] * len(feeds)
@@ -786,10 +786,7 @@ st.title("📈 Bot Monitoring")
 st.caption("Heartbeats, prices, orders and PnL that the bots write to InfluxDB, read through the api-server. "
            "Times are IST.")
 
-metrics_router = getattr(backend_api_client, "metrics", None)
-if metrics_router is None:  # a client made before this page existed; a new browser session makes a new one
-    st.error("Reload this browser tab: the API client in this session was made before bot monitoring was added.")
-    st.stop()
+metrics_router = backend_api_client.metrics
 if not monitoring_ready(metrics_router):
     st.button("Try again")
     st.stop()

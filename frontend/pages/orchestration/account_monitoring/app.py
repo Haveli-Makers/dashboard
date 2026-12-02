@@ -54,8 +54,7 @@ CROSSHAIR = "rgba(250, 250, 250, 0.4)"
 # in % of the mid. A smaller reach stretches the axis, spreading the lines apart; orders beyond it are named under the
 # chart. "All orders" fits every order and fill, however far.
 PRICE_VIEWS = {"All orders": None, "± 2%": 2.0, "± 1%": 1.0, "± 0.5%": 0.5, "± 0.2%": 0.2}
-# Mouse-wheel zoom on top of plotly's drag zoom (drag an axis's end to stretch that axis only). The charts are drawn by
-# live_plotly_chart, which keeps the reader's view through refreshes; a double-click goes back to the page's own view.
+# Mouse-wheel zoom on top of plotly's drag zoom (drag an axis's end to stretch that axis only).
 CHART_CONFIG = {"scrollZoom": True, "displaylogo": False}
 # Points a balance chart is laid on, so the hover finds the balance in effect wherever the pointer is.
 BALANCE_GRID_POINTS = 400
@@ -268,11 +267,9 @@ def fill_frame(rows) -> pd.DataFrame:
 
 # ------------------------------------------------------------------------------------------------------- charts
 # One look for every chart: 2 px lines, steps where a value holds until it changes, prices on round ticks with the
-# pair's decimals in the hover, and one hover per moment listing every series, wherever the pointer is.
-# st.plotly_chart (Streamlit 1.62) draws a new chart whenever the figure changes, which would undo the reader's zoom
-# on every refresh, so the charts go through live_plotly_chart: the same chart, updated in place, keeping the reader's
-# zoom and stretched axes. Lines are picked with chips above each chart and the price axis with "Price axis"; the
-# legend is only a key.
+# pair's decimals in the hover, and one hover per moment listing every series, wherever the pointer is. Charts are
+# drawn with live_plotly_chart, which keeps the reader's zoom through refreshes; lines are picked with the chips above
+# each chart, so the legend is only a key.
 
 def style(figure: go.Figure, height: int, revision: str, title: Optional[str] = None) -> go.Figure:
     figure.update_layout(height=height, margin=dict(l=0, r=0, t=40 if title else 26, b=0),
@@ -624,7 +621,7 @@ def orders_view(metrics: Any, account: str, exchange: str, minutes: int):
     except MonitoringError as e:
         st.error(str(e))
         return
-    age, orders, mode = data.get("checked_age_s", data.get("snapshot_age_s")), frame(data.get("orders")), data.get("mode")
+    age, orders, mode = data.get("checked_age_s"), frame(data.get("orders")), data.get("mode")
     if age is None:
         st.info("The account monitor hasn't read the open orders yet."
                 + (f" Its last update said: {data['error']}" if data.get("error") else ""))
@@ -785,7 +782,10 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
         figure.update_layout(yaxis=price_axis(digits), showlegend=len(lines) > 1)
         live_plotly_chart(figure, "am_price_chart", f"{revision}-price", CHART_CONFIG)
     quote = pair.split("-")[-1]
-    column = lambda name: series[name] if name in series else pd.Series([None] * len(series))  # noqa: E731
+
+    def column(name: str) -> pd.Series:
+        return series[name] if name in series else pd.Series([None] * len(series))
+
     depth = line_picker(["bids within 1%", "asks within 1%"], ["bids within 1%", "asks within 1%"], "am_depth_lines",
                         label="Depth lines")
     left, right = st.columns(2)
@@ -970,10 +970,7 @@ st.title("🏦 Account Monitoring")
 st.caption("Balances, open orders, fills and market data of an exchange account, from its account monitor: a bot that "
            "never trades, holding the account's keys. Times are IST.")
 
-metrics_router = getattr(backend_api_client, "metrics", None)
-if metrics_router is None:  # a client made before this page existed; a new browser session makes a new one
-    st.error("Reload this browser tab: the API client in this session was made before account monitoring was added.")
-    st.stop()
+metrics_router = backend_api_client.metrics
 if not monitoring_ready(metrics_router):
     st.button("Try again")
     st.stop()
