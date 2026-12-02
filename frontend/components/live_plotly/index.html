@@ -1,0 +1,137 @@
+<!doctype html>
+<!--
+  live_plotly: a plotly chart that stays on the page across Streamlit reruns (see __init__.py).
+  Each render message carries the figure, and Plotly.react updates the chart in place. The reader's own view (a zoom,
+  a stretched or panned axis, the mouse wheel) is remembered and laid over every update while the revision stays the
+  same, even though the page recomputes its axis ranges from new data each time. A double-click drops it, back to the
+  page's own view. The view is also sent back to the page (debounced), so a chart drawn anew (after a tab switch)
+  starts from it again.
+-->
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+    #chart { width: 100%; }
+  </style>
+  <script src="plotly.min.js"></script>
+</head>
+<body>
+<div id="chart"></div>
+<script>
+  "use strict";
+  const chart = document.getElementById("chart");
+  const AXIS_CHANGE = /^[xy]axis\d*\.(range|autorange)/;
+  let last = null;          // the latest render message's args and theme, to draw again
+  let revision = null;      // the revision of the chart on screen
+  let readerView = null;    // {axis: [from, to]} the reader set, laid over each update; null: the page's own view
+  let frameHeight = 0;
+  let reportTimer = null;
+
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, data || {}), "*");
+  }
+
+  function withAlpha(color, alpha) {
+    const hex = /^#([0-9a-f]{6})$/i.exec(color || "");
+    if (!hex) return `rgba(250, 250, 250, ${alpha})`;
+    const n = parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+
+  // The page's theme on the chart, as Streamlit draws its own: transparent background, the theme's text colour and
+  // font, faint grid lines, no zero lines, titles on the left, and margins that grow to fit the axis labels.
+  function themed(layout, theme) {
+    const text = (theme && theme.textColor) || "#fafafa";
+    const font = (theme && theme.font) || "sans-serif";
+    const faint = withAlpha(text, 0.12);
+    delete layout.template;
+    layout.paper_bgcolor = "rgba(0,0,0,0)";
+    layout.plot_bgcolor = "rgba(0,0,0,0)";
+    layout.font = Object.assign({family: font, color: text, size: 12}, layout.font || {});
+    layout.hoverlabel = Object.assign({bgcolor: (theme && theme.secondaryBackgroundColor) || "#262730",
+                                       bordercolor: faint, font: {family: font, color: text}}, layout.hoverlabel || {});
+    layout.modebar = Object.assign({bgcolor: "rgba(0,0,0,0)", color: withAlpha(text, 0.45), activecolor: text},
+                                   layout.modebar || {});
+    if (layout.legend) layout.legend.font = Object.assign({color: text, family: font}, layout.legend.font || {});
+    if (layout.title) {
+      const title = typeof layout.title === "string" ? {text: layout.title} : layout.title;
+      layout.title = Object.assign({x: 0, xanchor: "left", xref: "paper", pad: {l: 4}}, title);
+      layout.title.font = Object.assign({color: text, family: font, size: 16, weight: 600}, title.font || {});
+    }
+    const axes = Object.keys(layout).filter(name => /^[xy]axis\d*$/.test(name));
+    for (const name of ["xaxis", "yaxis"]) if (!axes.includes(name)) axes.push(name);
+    for (const name of axes) {
+      layout[name] = Object.assign({gridcolor: faint, linecolor: faint, zeroline: false, automargin: true,
+                                    tickfont: {color: text, family: font}}, layout[name] || {});
+    }
+    return layout;
+  }
+
+  function axisRanges() {
+    const full = chart._fullLayout || {};
+    const ranges = {};
+    for (const name of Object.keys(full).filter(name => /^[xy]axis\d*$/.test(name))) {
+      if (!full[name].autorange && full[name].range) ranges[name] = full[name].range.slice();
+    }
+    return ranges;
+  }
+
+  function report() {  // once the reader stops zooming or dragging
+    clearTimeout(reportTimer);
+    reportTimer = setTimeout(() => send("streamlit:setComponentValue",
+                                        {value: {revision: revision, ranges: readerView}, dataType: "json"}), 600);
+  }
+
+  function listen() {
+    chart.on("plotly_relayout", (update) => {
+      if (!Object.keys(update || {}).some(key => AXIS_CHANGE.test(key))) return;  // a resize, not the reader
+      readerView = axisRanges();
+      report();
+    });
+    // A double-click goes back to the page's own view. Plotly's own double-click is off: it would "reset" to the
+    // ranges this chart was last drawn with, which hold the reader's view.
+    chart.addEventListener("dblclick", () => {
+      readerView = null;
+      draw();
+      report();
+    });
+  }
+
+  function draw() {
+    const args = last.args;
+    const spec = args.spec || {data: [], layout: {}};
+    const layout = themed(Object.assign({}, spec.layout || {}), last.theme);
+    layout.uirevision = args.revision;
+    layout.height = args.height;
+    layout.autosize = true;
+    delete layout.width;
+    for (const [name, range] of Object.entries(readerView || {})) {
+      layout[name] = Object.assign({}, layout[name] || {}, {range: range, autorange: false});
+    }
+    const config = Object.assign({responsive: true}, args.config || {}, {doubleClick: false});
+    return Plotly.react(chart, spec.data || [], layout, config);
+  }
+
+  window.addEventListener("message", (event) => {
+    const message = event.data;
+    if (!message || message.type !== "streamlit:render") return;
+    const args = message.args || {};
+    last = {args: args, theme: message.theme};
+    if (args.revision !== revision) {  // another pair, range or view: the reader's view no longer applies...
+      const restore = args.restore;     // ...unless the page kept one for this revision (a chart drawn anew)
+      readerView = restore && restore.revision === args.revision && restore.ranges ? restore.ranges : null;
+      revision = args.revision;
+    }
+    const first = !chart._fullLayout;
+    draw().then(() => { if (first) listen(); });
+    if (args.height !== frameHeight) {
+      frameHeight = args.height;
+      send("streamlit:setFrameHeight", {height: args.height});
+    }
+  });
+
+  send("streamlit:componentReady", {apiVersion: 1});
+</script>
+</body>
+</html>
