@@ -50,17 +50,19 @@ def user_inputs() -> dict:
                 value=float(_get(default_config, "order_amount_quote", 100.0)),
                 help="Each leg risks this much quote, independent of total_amount_quote.",
             )
+        entry_mode_options = ["both_oco", "long_only", "short_only"]
+        stored_entry_mode = default_config.get("initial_entry_mode")
+        stored_entry_mode = stored_entry_mode.lower() if isinstance(stored_entry_mode, str) else "both_oco"
+        if stored_entry_mode not in entry_mode_options:
+            stored_entry_mode = "both_oco"
         initial_entry_mode = st.selectbox(
             "Initial Entry Mode",
-            options=["BOTH_OCO", "LONG_ONLY", "SHORT_ONLY"],
-            index=["BOTH_OCO", "LONG_ONLY", "SHORT_ONLY"].index(
-                _get(default_config, "initial_entry_mode", "BOTH_OCO")
-                if isinstance(default_config.get("initial_entry_mode"), str)
-                else "BOTH_OCO"
-            ),
+            options=entry_mode_options,
+            index=entry_mode_options.index(stored_entry_mode),
+            format_func=lambda value: value.upper(),
             help="Which side(s) the very first leg offers on a perpetual. Once a leg fills, every "
                  "later leg follows that side (long-or-flat, or short-or-flat) for the rest of the "
-                 "run. Spot connectors are always LONG_ONLY regardless of this setting.",
+                 "run. Spot connectors are always long_only regardless of this setting.",
         )
 
     with st.expander("Grid Step", expanded=True):
