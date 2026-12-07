@@ -86,7 +86,9 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 
 - **3 days per window**, the most InfluxDB 3 Core reads in one query.
 - **Open orders need exchange support.** Only exchanges whose connector can list an account's open orders fill that
-  tab; today that's CoinDCX. Balances, fills and market data have wider support.
+  tab; today that's CoinDCX and WazirX. Balances, fills and market data have wider support.
+- **Fees and TDS.** Where the exchange names a fee's asset (WazirX), the Fills tab shows it next to the fee. Where it
+  withholds TDS (WazirX: 1% of each sale), a TDS column appears and the summary's Received is after TDS.
 - **Short-lived orders can be missed over REST.** Without an account stream, an order that lives shorter than the
   monitor's update interval (5 s by default) may never show under Open orders. Its fills still show. With the stream
   (CoinDCX), every order change is written as it arrives.

@@ -5,7 +5,7 @@ hummingbot bot that never trades and holds the account's keys), read through the
   Balances      what the account holds now per asset (total, available, in orders), and each asset over time
   Open orders   every open order on the account now, whoever placed it (any bot, or a person), and each order on
                 the price chart: a line at its price for as long as it was open, with the fills
-  Fills         the account's trades in the time range
+  Fills         the account's trades in the time range, with their fees and any tax withheld (WazirX's TDS)
   Market data   the watched pairs' order books over time: best bid and ask, mid, spread, depth, book age
   Compare       up to three series on one time axis: prices (best bid and ask, mid, order and fill prices) together,
                 every other series (spread, depth, book age, a balance) in its own chart below
@@ -152,6 +152,18 @@ def fmt_amount(value) -> str:
 def fmt_quote(value, digits: int = 2) -> str:
     number = num(value)
     return "–" if number is None else f"{number:,.{digits}f}"
+
+
+def fmt_asset_amount(value, asset) -> str:
+    """An amount with its asset when the exchange names one: "0.58926 INR"."""
+    shown, asset = fmt_amount(value), text(asset)
+    return f"{shown} {asset}" if asset and shown != "–" else shown
+
+
+def sum_per_asset(values: pd.Series, assets: pd.Series) -> str:
+    """A sum, with its asset when the exchange names one; one sum per asset when there are several."""
+    sums = values.groupby(assets).sum()
+    return " + ".join(fmt_asset_amount(total, asset) for asset, total in sums.items()) or "0"
 
 
 def legend_below(height: int) -> Dict[str, Any]:
@@ -704,30 +716,45 @@ def fills_view(metrics: Any, account: str, exchange: str, minutes: int):
         st.info("No fills in this window.")
         return
     fills["time"] = local(fills["time"])
-    for column in ("price", "amount", "quote_amount", "fee"):
-        fills[column] = fills[column].map(num) if column in fills else None
+    for column in ("price", "amount", "quote_amount", "fee", "tds"):
+        fills[column] = pd.to_numeric(fills[column].map(num), errors="coerce") if column in fills else np.nan
+    for column in ("fee_asset", "tds_asset"):  # where the exchange names them (WazirX)
+        fills[column] = fills[column].map(text) if column in fills else ""
+    has_tds = bool(fills["tds"].notna().any())  # the tax WazirX withholds on sales
+    received = "Received after TDS (quote)" if has_tds else "Received (quote)"
     summary = []
     for pair, rows in fills.groupby("pair"):
         buys, sells = rows[rows["side"] == "BUY"], rows[rows["side"] == "SELL"]
-        summary.append({"Pair": pair, "Fills": len(rows), "Bought": fmt_amount(buys["amount"].sum()),
-                        "Spent (quote)": fmt_quote(buys["quote_amount"].sum()), "Sold": fmt_amount(sells["amount"].sum()),
-                        "Received (quote)": fmt_quote(sells["quote_amount"].sum()),
-                        "Fees": fmt_amount(rows["fee"].sum())})
+        withheld = sells.loc[sells["tds_asset"].isin(["", pair.rsplit("-", 1)[-1]]), "tds"].sum()  # in the quote
+        row = {"Pair": pair, "Fills": len(rows), "Bought": fmt_amount(buys["amount"].sum()),
+               "Spent (quote)": fmt_quote(buys["quote_amount"].sum()), "Sold": fmt_amount(sells["amount"].sum()),
+               received: fmt_quote(sells["quote_amount"].sum() - withheld)}
+        if has_tds:
+            row["TDS"] = sum_per_asset(rows["tds"], rows["tds_asset"])
+        row["Fees"] = sum_per_asset(rows["fee"], rows["fee_asset"])
+        summary.append(row)
     st.dataframe(pd.DataFrame(summary), hide_index=True, width="stretch")
     digits = price_digits(fills["price"])
-    st.dataframe(pd.DataFrame({
+    table = {
         "Time": clock(fills["time"]),
         "Pair": fills["pair"],
         "Side": fills["side"],
         "Price": fills["price"].map(lambda price: fmt_price(price, digits)),
         "Amount": fills["amount"].map(fmt_amount),
         "Value (quote)": fills["quote_amount"].map(fmt_quote),
-        "Fee": fills["fee"].map(fmt_amount),
-        "Order id": fills["order_id"].map(text) if "order_id" in fills else "",
-        "Trade id": fills["trade_id"].map(text),
-    }), hide_index=True, width="stretch")
-    st.caption(f"{len(fills)} fills in this window, newest first, from the exchange's trade history. Values and fees "
-               "are in each pair's quote currency.")
+        "Fee": [fmt_asset_amount(fee, asset) for fee, asset in zip(fills["fee"], fills["fee_asset"])],
+    }
+    if has_tds:
+        table["TDS"] = [fmt_asset_amount(tds, asset) for tds, asset in zip(fills["tds"], fills["tds_asset"])]
+    table["Order id"] = fills["order_id"].map(text) if "order_id" in fills else ""
+    table["Trade id"] = fills["trade_id"].map(text)
+    st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
+    note = (f"{len(fills)} fills in this window, newest first, from the exchange's trade history. Values are in each "
+            "pair's quote currency, and so are fees unless another asset is named.")
+    if has_tds:
+        note += (" TDS is the tax the exchange withheld (WazirX: 1% of each sale); Received is what the sales brought "
+                 "in after it.")
+    st.caption(note)
 
 
 def feed_status(book_age: Any, sample_age: Any) -> str:
@@ -804,8 +831,8 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
     ages = column("book_age_s").map(num).dropna()
     book = (f" The order book last changed {duration(ages.iloc[-1])} ago; the longest it stayed unchanged in this "
             f"range: {duration(ages.max())}." if not ages.empty else "")
-    st.caption("From the live order book the account monitor keeps for each watched pair: written whenever it changes "
-               "(CoinDCX sends a new one about every 3 s), and at least every 10 s." + book)
+    st.caption("From the live order book the account monitor keeps for each watched pair: written whenever it changes, "
+               "and at least every 10 s. How often a book changes depends on the exchange's feed." + book)
 
 
 MARKET_COLUMNS = {"Best bid": "best_bid", "Best ask": "best_ask", "Mid price": "mid_price", "Spread %": "spread_pct",
