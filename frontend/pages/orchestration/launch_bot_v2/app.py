@@ -89,8 +89,8 @@ st.subheader("Configure and deploy your automated trading strategy")
 with st.container(border=True):
     st.info("🤖 **Bot Configuration:** Set up your bot instance with basic configuration")
 
-    # Create three columns for the configuration inputs
-    col1, col2, col3 = st.columns(3)
+    # Create four columns for the configuration inputs
+    col1, col2, col3, col4 = st.columns(4)
 
     with col1:
         bot_name = st.text_input(
@@ -117,6 +117,33 @@ with st.container(border=True):
             )
 
     with col3:
+        account_type = None
+        try:
+            account_credentials = (
+                backend_api_client.accounts.list_account_credentials(account_name=credentials)
+                if credentials else []
+            )
+        except Exception as e:
+            st.error(f"Failed to fetch account credentials: {e}")
+            account_credentials = []
+
+        if account_credentials:
+            account_type = st.selectbox(
+                "Account Type",
+                options=account_credentials,
+                index=0,
+                key="account_type_select"
+            )
+        else:
+            st.selectbox(
+                "Account Type",
+                options=["No credentials found"],
+                index=0,
+                disabled=True,
+                key="account_type_select_empty"
+            )
+
+    with col4:
         try:
             all_images = backend_api_client.docker.get_available_images("")
             available_images = filter_hummingbot_images(all_images)

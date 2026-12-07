@@ -24,6 +24,7 @@ CONFIG_PAGES: Dict[str, ConfigMetadata] = {
     "XEMM Controller": {"module": "frontend.pages.config.xemm_controller.app", "slug": "xemm_controller", "icon": "⚡️"},
     "Spreadkiller": {"module": "frontend.pages.config.spreadkiller.app", "slug": "spreadkiller", "icon": "🦈"},
     "Orderbook Backtest": {"module": "frontend.pages.config.orderbook_backtest.app", "slug": "orderbook_backtest", "icon": "📒"},
+    "Simple Grid": {"module": "frontend.pages.config.simple_grid.app", "slug": "simple_grid", "icon": "🔳"},
 }
 
 DEFAULT_CONFIG_NAME = "Grid Strike"
