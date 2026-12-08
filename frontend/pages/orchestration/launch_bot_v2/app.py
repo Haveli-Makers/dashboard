@@ -204,6 +204,13 @@ with st.container(border=True):
 
         connector_name = config_data.get("connector_name", "Unknown")
         trading_pair = config_data.get("trading_pair", "Unknown")
+        pair_1, pair_2 = config_data.get("exchange_pair_1"), config_data.get("exchange_pair_2")
+        if isinstance(pair_1, dict) and isinstance(pair_2, dict):
+            connector_name = f"{pair_1.get('connector_name')} / {pair_2.get('connector_name')}"
+            trading_pair = f"{pair_1.get('trading_pair')} / {pair_2.get('trading_pair')}"
+        if config_data.get("exchange_a") and config_data.get("exchange_b"):
+            connector_name = f"{config_data['exchange_a']} / {config_data['exchange_b']}"
+            trading_pair = ", ".join(config_data.get("trading_pairs") or []) or "Unknown"
         total_amount_quote = float(config_data.get("total_amount_quote", 0))
 
         # Extract controller info
