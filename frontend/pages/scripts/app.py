@@ -1,11 +1,13 @@
 import json
 import re
+import time
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 import streamlit as st
 
+from frontend.email_utils import parse_recipients
 from frontend.st_utils import get_backend_api_client, initialize_st_page
 
 
@@ -22,6 +24,9 @@ if "scripts_history_expanded" not in st.session_state:
 
 if "scripts_edit_target" not in st.session_state:
     st.session_state.scripts_edit_target = None
+
+if "scripts_active_jobs" not in st.session_state:
+    st.session_state.scripts_active_jobs = {}
 
 
 def get_scripts():
@@ -209,6 +214,13 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
                 value=int(default) if default is not None else 0,
                 key=f"{prefix}_{field_name}"
             )
+        elif input_type == "emails":
+            config[field_name] = st.text_input(
+                prompt,
+                value=str(default) if default is not None else "",
+                key=f"{prefix}_{field_name}",
+                placeholder="alice@example.com, bob@example.com",
+            )
         elif "str" in annotation:
             config[field_name] = st.text_input(
                 prompt,
@@ -224,6 +236,92 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
             )
         st.session_state[persist_key] = config[field_name]
     return config
+
+
+def api_email_configured():
+    """True/False from the API, None if it couldn't be checked. Re-checked at most once a minute."""
+    checked_at = st.session_state.get("_scripts_email_checked_at", 0)
+    if time.time() - checked_at > 60:
+        try:
+            status = backend_api_client.scripts.get_script_notifications_status()
+            st.session_state._scripts_email_configured = bool(status.get("email_configured"))
+        except Exception:
+            st.session_state._scripts_email_configured = None
+        st.session_state._scripts_email_checked_at = time.time()
+    return st.session_state.get("_scripts_email_configured")
+
+
+def email_field_names(config_template):
+    """Config fields that hold result-email recipients (input_type "emails")."""
+    return [name for name, info in (config_template or {}).items()
+            if isinstance(info, dict) and info.get("input_type") == "emails"]
+
+
+def pop_email_recipients(config_template, config):
+    """
+    Take the result-email recipients out of the config; they are sent to the API separately.
+    Returns (recipients, error_message); no recipients for scripts without an email field.
+    """
+    raw = ",".join(str(config.pop(name, None) or "") for name in email_field_names(config_template))
+    recipients, invalid = parse_recipients(raw)
+    if invalid:
+        return recipients, f"Invalid email address(es): {', '.join(invalid)}"
+    if recipients and api_email_configured() is False:
+        return recipients, ("Email isn't configured on the API server. Set SMTP_HOST, SMTP_USERNAME and "
+                            "SMTP_PASSWORD in the API's .env and restart it.")
+    return recipients, None
+
+
+def format_api_error(exc):
+    """Readable text for an API error: the server's detail message rather than the exception repr."""
+    message = getattr(exc, "message", None)
+    if isinstance(message, str) and message:
+        return message
+    if message:
+        return json.dumps(message, default=str)
+    return str(exc)
+
+
+def render_report_payload(payload):
+    """
+    Render a script result shaped as {"summary", "warnings", "rows", "failures"} (e.g. monthly_volume).
+    Returns False for any other payload so the generic rendering applies.
+    """
+    if not (isinstance(payload, dict) and isinstance(payload.get("rows"), list) and "summary" in payload):
+        return False
+
+    for warning in payload.get("warnings") or []:
+        st.warning(warning)
+
+    summary = payload.get("summary") or {}
+    caption_parts = [
+        f"{label}: {summary[key]}"
+        for key, label in (
+            ("months", "Months"),
+            ("connectors", "Exchanges"),
+            ("pairs_requested", "Pairs requested"),
+            ("pairs_with_volume", "Pairs with volume"),
+            ("failed_results", "Failed results"),
+            ("duration_seconds", "Duration (s)"),
+        )
+        if summary.get(key) not in (None, "")
+    ]
+    if caption_parts:
+        st.caption(" | ".join(str(part) for part in caption_parts))
+    if summary.get("csv_path"):
+        st.caption(f"Full results (including failures) saved on the server: {summary['csv_path']}")
+
+    rows = payload.get("rows") or []
+    if rows:
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No volume data was returned.")
+
+    failures = payload.get("failures") or []
+    if failures:
+        with st.expander(f"Failures ({summary.get('failed_results', len(failures))})", expanded=False):
+            st.dataframe(pd.DataFrame(failures), use_container_width=True, hide_index=True)
+    return True
 
 
 def render_output(result):
@@ -247,7 +345,9 @@ def render_output(result):
                 st.text(result_payload)
                 result_payload = None
 
-        if isinstance(result_payload, list):
+        if render_report_payload(result_payload):
+            pass
+        elif isinstance(result_payload, list):
             st.dataframe(pd.DataFrame(result_payload), use_container_width=True, hide_index=True)
         elif isinstance(result_payload, dict):
             st.dataframe(pd.DataFrame([result_payload]), use_container_width=True, hide_index=True)
@@ -258,7 +358,9 @@ def render_output(result):
     if output is not None:
         try:
             parsed_output = json.loads(output)
-            if isinstance(parsed_output, list):
+            if render_report_payload(parsed_output):
+                pass
+            elif isinstance(parsed_output, list):
                 st.dataframe(pd.DataFrame(parsed_output), use_container_width=True, hide_index=True)
             elif isinstance(parsed_output, dict):
                 st.dataframe(pd.DataFrame([parsed_output]), use_container_width=True, hide_index=True)
@@ -273,6 +375,132 @@ def render_output(result):
             f"Completed: {result.get('completed_at')} | "
             f"Return code: {result.get('return_code')}"
         )
+        render_email_status(result.get("email_status"))
+
+
+JOB_ACTIVE_STATUSES = ("queued", "running")
+JOB_POLL_SECONDS = 2
+EMAIL_ACTIVE_STATUSES = ("pending", "sending")
+EMAIL_MAX_POLLS = 30
+
+
+def _job_duration(job):
+    start = pd.to_datetime(job.get("started_at"), errors="coerce", utc=True)
+    end = pd.to_datetime(job.get("completed_at"), errors="coerce", utc=True)
+    if pd.isna(start):
+        return None
+    if pd.isna(end):
+        end = pd.Timestamp.now(tz="UTC")
+    return int((end - start).total_seconds())
+
+
+def _job_status_line(job):
+    status = job.get("status")
+    script = format_script_label(job.get("script_name", ""))
+    if status == "queued":
+        return f"⏳ {script}: queued, waiting for another large run to finish"
+    if status == "running":
+        elapsed = _job_duration(job)
+        limit = job.get("timeout_seconds")
+        return f"🔄 {script}: running for {elapsed or 0}s (limit {limit}s)"
+    return f"{script}: {status}"
+
+
+def render_job(job):
+    """Render a finished background job: outcome banner, error or result."""
+    status = job.get("status")
+    duration = _job_duration(job)
+    took = f" in {duration}s" if duration is not None else ""
+    if status == "success":
+        st.success(f"Script completed{took}")
+        payload = job.get("result")
+        if not render_report_payload(payload):
+            if isinstance(payload, list) and payload:
+                st.dataframe(pd.DataFrame(payload), use_container_width=True, hide_index=True)
+            elif isinstance(payload, dict):
+                st.dataframe(pd.DataFrame([payload]), use_container_width=True, hide_index=True)
+            elif payload is not None:
+                st.json(payload)
+    elif status == "cancelled":
+        st.warning(job.get("error") or "Cancelled")
+    elif status == "timeout":
+        st.error(job.get("error") or "The run timed out")
+    else:
+        st.error(f"Script failed: {job.get('error') or 'unknown error'}")
+    render_email_status(job.get("email_status"))
+    st.caption(f"Job ID: {job.get('job_id')} | Created: {job.get('created_at')} | Completed: {job.get('completed_at')}")
+
+
+def render_email_status(email_status):
+    if not email_status:
+        return
+    if email_status.startswith("sent"):
+        st.caption(f"📧 Email {email_status}")
+    elif email_status in ("pending", "sending"):
+        st.caption(f"📧 Email {email_status}…")
+    else:
+        st.warning(f"📧 Email {email_status}")
+
+
+@st.fragment(run_every=JOB_POLL_SECONDS)
+def render_running_job(job_id):
+    """
+    Status of a queued/running job. A fragment refreshes on its own, so the page itself finishes loading;
+    polling in a loop instead would leave old copies of elements on screen until the job ends.
+    """
+    try:
+        job = backend_api_client.scripts.get_script_job(job_id)
+    except Exception as exc:
+        st.warning(f"Lost contact with the API ({format_api_error(exc)}). Retrying...")
+        return
+    if job.get("status") not in JOB_ACTIVE_STATUSES:
+        st.rerun()  # the whole page, to show the result
+
+    status_col, cancel_col = st.columns([5, 1])
+    status_col.info(_job_status_line(job))
+    if cancel_col.button("Cancel run", key=f"cancel_job_{job_id}", use_container_width=True):
+        try:
+            backend_api_client.scripts.cancel_script_job(job_id)
+        except Exception as exc:
+            st.error(f"Could not cancel: {format_api_error(exc)}")
+            return
+        st.rerun()
+    st.caption("If you reload or close this page, the run continues on the server. While it is running, "
+               "select this script and click Run now with the same settings to show it again.")
+
+
+@st.fragment(run_every=JOB_POLL_SECONDS)
+def follow_result_email(job_id):
+    """Refresh the page once a finished job's result email is sent or fails (checked for about a minute)."""
+    polls = st.session_state.setdefault("_scripts_email_polls", {})
+    polls[job_id] = polls.get(job_id, 0) + 1
+    try:
+        email_status = backend_api_client.scripts.get_script_job(job_id).get("email_status")
+    except Exception:
+        email_status = "pending"
+    if email_status not in EMAIL_ACTIVE_STATUSES or polls[job_id] >= EMAIL_MAX_POLLS:
+        st.rerun()
+
+
+def render_active_job(script_name, job_id):
+    """Show a script's job: live status while it's queued/running, then its result."""
+    try:
+        job = backend_api_client.scripts.get_script_job(job_id)
+    except Exception as exc:
+        st.error(f"Could not load job {job_id}: {format_api_error(exc)}")
+        if st.button("Dismiss", key=f"dismiss_job_{job_id}"):
+            st.session_state.scripts_active_jobs.pop(script_name, None)
+            st.rerun()
+        return
+
+    if job.get("status") in JOB_ACTIVE_STATUSES:
+        render_running_job(job_id)
+        return
+
+    render_job(job)
+    polls = st.session_state.get("_scripts_email_polls", {}).get(job_id, 0)
+    if job.get("email_status") in EMAIL_ACTIVE_STATUSES and polls < EMAIL_MAX_POLLS:
+        follow_result_email(job_id)
 
 
 def build_run_payload(prefix, scripts):
@@ -312,6 +540,7 @@ def schedules_to_overview_df(schedules):
                 "Next run": item.get("next_run_at"),
                 "Last run": item.get("last_run_at") or "—",
                 "Status": status,
+                "Email": ", ".join(item.get("notify_emails") or []) or "—",
             }
         )
     df = pd.DataFrame(rows)
@@ -351,9 +580,10 @@ with scheduled_tab:
         with run_col:
             if st.button("Run now", type="primary", use_container_width=True):
                 try:
-                    result = backend_api_client.scripts.run_script_schedule_now(selected_schedule_id)
+                    started = backend_api_client.scripts.start_script_schedule_now(selected_schedule_id)
+                    st.success(started.get("message") or "Started; the result will appear in the run history.")
                 except Exception as exc:
-                    st.error(f"Scheduled run failed: {exc}")
+                    st.error(f"Could not start the scheduled run: {format_api_error(exc)}")
         with toggle_col:
             toggle_label = "Deactivate" if is_enabled else "Activate"
             if st.button(toggle_label, use_container_width=True):
@@ -397,20 +627,31 @@ with scheduled_tab:
 
                     _, config_template = build_script_run_body(strategy_name)
                     if config_template:
+                        email_fields = email_field_names(config_template)
+                        saved_emails = ", ".join(selected_schedule.get("notify_emails") or [])
                         updated_config = render_config_inputs(
-                            config_template, prefix=f"edit_{selected_schedule_id}", overrides=current_config
+                            config_template, prefix=f"edit_{selected_schedule_id}",
+                            overrides={**(current_config or {}), **{name: saved_emails for name in email_fields}},
                         )
-                        if st.button("Save changes", type="primary", key=f"save_edit_{selected_schedule_id}"):
+                        edit_recipients, edit_email_error = pop_email_recipients(config_template, updated_config)
+                        if edit_email_error:
+                            st.error(edit_email_error)
+                        if st.button("Save changes", type="primary", key=f"save_edit_{selected_schedule_id}",
+                                     disabled=bool(edit_email_error)):
                             try:
                                 backend_api_client.scripts.create_or_update_script_config(
                                     config_name,
                                     build_saved_script_config(strategy_name, updated_config),
                                 )
+                                if email_fields:
+                                    backend_api_client.scripts.set_script_schedule_notifications(
+                                        selected_schedule_id, edit_recipients
+                                    )
                                 st.success("Config updated")
                                 st.session_state.scripts_edit_target = None
                                 st.rerun()
                             except Exception as exc:
-                                st.error(f"Failed to update config: {exc}")
+                                st.error(f"Failed to update config: {format_api_error(exc)}")
                     else:
                         st.info("No config template was returned for this script.")
 
@@ -470,7 +711,10 @@ with scheduled_tab:
             verbose = st.checkbox("Verbose output", key="schedule_verbose")
             interval_value = st.number_input("Every", min_value=1, value=60, step=1)
             interval_unit = st.selectbox("Unit", ["minutes", "hours", "weeks"])
-            if st.button("Create schedule", type="primary"):
+            schedule_recipients, schedule_email_error = pop_email_recipients(config_template, config)
+            if schedule_email_error:
+                st.error(schedule_email_error)
+            if st.button("Create schedule", type="primary", disabled=bool(schedule_email_error)):
                 try:
                     schedule_name = (name or f"{selected_script} schedule").strip()
                     if any(s.get("name", "").strip().lower() == schedule_name.lower() for s in schedules):
@@ -503,6 +747,7 @@ with scheduled_tab:
                             "name": schedule_name,
                             "interval_value": int(interval_value),
                             "interval_unit": interval_unit,
+                            "notify_emails": schedule_recipients,
                         }
                     )
                     st.success(f"Created schedule: {schedule.get('name')} using config {config_name}")
@@ -513,7 +758,8 @@ with scheduled_tab:
                     st.error(f"Failed to create schedule: {exc}")
 
 with instant_tab:
-    st.caption("One-off run. Output is shown here and is not stored in schedule history.")
+    st.caption("One-off run on the API server. It keeps running if you reload or close this page, "
+               "but its result won't be shown here.")
     st.subheader("Run once")
 
     if not scripts:
@@ -542,12 +788,20 @@ with instant_tab:
         else:
             st.info("No config template was returned for this script.")
             config = {}
-        if st.button("Run now", type="primary"):
+        instant_recipients, instant_email_error = pop_email_recipients(config_template, config)
+        if instant_email_error:
+            st.error(instant_email_error)
+        if st.button("Run now", type="primary", disabled=bool(instant_email_error)):
             try:
-                payload = {"script_name": selected_script, "config": config}
-                result = backend_api_client.scripts.run_script(payload)
-                render_output(result)
-            except json.JSONDecodeError as exc:
-                st.error(f"Invalid JSON: {exc}")
+                payload = {"script_name": selected_script, "config": config, "notify_emails": instant_recipients}
+                job = backend_api_client.scripts.submit_script_job(payload)
+                st.session_state.scripts_active_jobs[selected_script] = job["job_id"]
+                if job.get("deduplicated"):
+                    st.info("An identical run is already in progress; showing it instead of starting another.")
             except Exception as exc:
-                st.error(f"Script run failed: {exc}")
+                st.error(f"Script run failed: {format_api_error(exc)}")
+
+        active_job_id = st.session_state.scripts_active_jobs.get(selected_script)
+        if active_job_id:
+            st.divider()
+            render_active_job(selected_script, active_job_id)
