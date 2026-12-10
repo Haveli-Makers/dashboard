@@ -133,7 +133,8 @@ class TradingRouter(BaseRouter):
         connector_names: Optional[List[str]] = None,
         trading_pairs: Optional[List[str]] = None,
         limit: int = 50,
-        cursor: Optional[str] = None
+        cursor: Optional[str] = None,
+        include_exchange_orders: Optional[bool] = None
     ) -> Dict[str, Any]:
         """
         Get active (pending/partially filled) orders.
@@ -144,6 +145,8 @@ class TradingRouter(BaseRouter):
             trading_pairs: List of trading pairs to filter by (default: all pairs)
             limit: Maximum number of orders to return (default: 50)
             cursor: Pagination cursor for next page
+            include_exchange_orders: Whether to also fetch orders placed outside the bot live from the
+                exchange, which uses its rate limits (default: up to the server)
 
         Returns:
             Paginated active orders data
@@ -167,6 +170,8 @@ class TradingRouter(BaseRouter):
             filter_request["trading_pairs"] = trading_pairs
         if cursor is not None:
             filter_request["cursor"] = cursor
+        if include_exchange_orders is not None:
+            filter_request["include_exchange_orders"] = include_exchange_orders
 
         return await self._post("/trading/orders/active", json=filter_request)
 
