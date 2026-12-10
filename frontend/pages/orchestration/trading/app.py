@@ -53,6 +53,10 @@ MAX_REFRESH_INTERVAL = 300  # seconds
 FUNDING_INFO_TTL = 30  
 MARKET_DATA_TTL = 3  # seconds; lets form edits and clicks reuse the market data instead of re-fetching
 ORDER_BOOK_ROWS = 22
+ACTIVE_ORDERS_TTL = 10  # seconds
+ACTIVE_ORDERS_PAGE_SIZE = 1000  # the API's maximum
+ORDER_HISTORY_LIMIT = 200
+ALL_PAIRS = "All pairs"
 
 
 @st.cache_data(ttl=MARKET_DATA_TTL, show_spinner=False)
@@ -93,6 +97,7 @@ def _fetch_funding_info(server, connector, trading_pair):
 def clear_market_data_cache():
     for cached_fetch in (_fetch_order_book, _fetch_prices, _fetch_quote_volume, _fetch_funding_info, _fetch_fx_rate):
         cached_fetch.clear()
+    clear_active_orders_cache()
 
 
 def split_trading_pair(trading_pair):
@@ -225,26 +230,71 @@ def get_positions(account_name=None):
         return []
 
 
-def get_active_orders(account_name=None, connector_name=None, trading_pairs=None):
-    """Get active orders for an account, independent of the Account & Market trading pair."""
-    def _call(**kwargs):
-        try:
-            response = backend_api_client.trading.get_active_orders(limit=200, **kwargs)
-            return _extract_data(response)
-        except Exception as e:
-            st.error(f"Failed to fetch active orders: {e}")
-            return []
+def _load_active_orders(**filters):
+    """Read every page of active orders. Returns the orders, and the connectors whose orders couldn't be fetched."""
+    orders, failed_connectors, seen_cursors, cursor = [], [], set(), None
+    while True:
+        response = backend_api_client.trading.get_active_orders(limit=ACTIVE_ORDERS_PAGE_SIZE, cursor=cursor, **filters)
+        orders.extend(_extract_data(response))
+        pagination = (response.get("pagination") or {}) if isinstance(response, dict) else {}
+        for failure in pagination.get("failed_connectors") or []:
+            if failure not in failed_connectors:
+                failed_connectors.append(failure)
 
-    base_kwargs = {}
-    if account_name:
-        base_kwargs["account_names"] = [account_name]
+        cursor = pagination.get("next_cursor")
+        if not pagination.get("has_more") or not cursor:
+            return orders, failed_connectors
+        if cursor in seen_cursors:
+            raise RuntimeError("the API server returned the same page of orders twice")
+        seen_cursors.add(cursor)
+
+
+@st.cache_data(ttl=ACTIVE_ORDERS_TTL, show_spinner=False)
+def _fetch_active_orders(server, account_name, connector_name, trading_pairs, include_exchange):
+    filters = {"account_names": [account_name]}
     if connector_name:
-        base_kwargs["connector_names"] = [connector_name]
+        filters["connector_names"] = [connector_name]
 
-    orders = _call(**base_kwargs)
+    orders, failed_connectors = _load_active_orders(
+        include_exchange_orders=include_exchange and not trading_pairs, **filters)
+    if include_exchange and trading_pairs:
+        pair_orders, pair_failures = _load_active_orders(
+            include_exchange_orders=True, trading_pairs=list(trading_pairs), **filters)
+        orders += pair_orders
+        failed_connectors += [failure for failure in pair_failures if failure not in failed_connectors]
+    return orders, failed_connectors
 
-    if trading_pairs:
-        orders = orders + _call(**base_kwargs, trading_pairs=trading_pairs)
+
+@st.cache_data(ttl=ACTIVE_ORDERS_TTL, show_spinner=False)
+def _fetch_pair_orders(server, account_name, connector_name, trading_pair):
+    """Open orders of one pair, including those the API server isn't tracking. Queries the exchange, on rate
+    limits shared with the bots, so it's cached for longer than the auto-refresh interval may be."""
+    orders, _ = _load_active_orders(
+        account_names=[account_name],
+        connector_names=[connector_name],
+        trading_pairs=[trading_pair],
+        include_exchange_orders=True,
+    )
+    return orders
+
+
+def clear_active_orders_cache():
+    _fetch_active_orders.clear()
+    _fetch_pair_orders.clear()
+
+
+def get_active_orders(account_name, connector_name=None, trading_pairs=None, include_exchange=False):
+    """Get bot-tracked active orders across all pairs, plus (with include_exchange) those placed outside the
+    bot, for the given pairs or for all of them. Returns None when they can't be fetched."""
+    try:
+        orders, failed_connectors = _fetch_active_orders(
+            get_server_cache_key(), account_name, connector_name, tuple(trading_pairs or ()), include_exchange)
+    except Exception as e:
+        st.error(f"Failed to fetch active orders: {e}")
+        return None
+
+    for failure in failed_connectors:
+        st.warning(f"Some orders may be missing from {failure.get('connector_name')}: {failure.get('error')}")
 
     seen, unique = set(), []
     for order in orders:
@@ -269,16 +319,17 @@ def _fetch_active_orders_capability(server, exchange_name):
 
 
 def get_active_orders_capability(connector):
-    """Get the active orders capability of a connector, returning a tuple of (supports_all_open_orders_without_pair, can_fetch_exchange_open_orders)."""
+    """Get the active orders capability of a connector, returning a tuple of (supports_all_open_orders_without_pair, can_fetch_exchange_open_orders),
+    or None when it can't be checked."""
     if not connector:
         return False, False
     exchange_name = str(connector).split("__")[0]  
     try:
         cap = _fetch_active_orders_capability(get_server_cache_key(), exchange_name)
     except Exception:
-        return False, True
+        return None
     if not isinstance(cap, dict):
-        return False, True
+        return None
     return (
         bool(cap.get("supports_all_open_orders_without_pair")),
         bool(cap.get("can_fetch_exchange_open_orders")),
@@ -296,8 +347,10 @@ def _extract_data(response):
     return []
 
 
-def get_order_history(start_date=None, end_date=None, tz=None):
-    """Get order history for [start_date, end_date] (inclusive, local dates)."""
+def get_order_history(start_date=None, end_date=None, tz=None, trading_pair=None):
+    """Get order history for [start_date, end_date] (inclusive, local dates), for one pair or all of them.
+    Returns the orders and whether the limit may have cut them short."""
+    trading_pairs = [trading_pair] if trading_pair else None
     start_ms = end_ms = None
     if start_date is not None and end_date is not None:
         tz = tz or datetime.datetime.now().astimezone().tzinfo
@@ -306,27 +359,30 @@ def get_order_history(start_date=None, end_date=None, tz=None):
 
     db_orders = []
     try:
-        response = backend_api_client.trading.search_orders(limit=200, start_time=start_ms, end_time=end_ms)
+        response = backend_api_client.trading.search_orders(
+            trading_pairs=trading_pairs, limit=ORDER_HISTORY_LIMIT, start_time=start_ms, end_time=end_ms)
         db_orders = _extract_data(response)
     except Exception:
         pass
 
-    # Exchange-side trades for every pair on the selected exchange, not just the one in the order book
+    # Exchange-side trades. Some connectors return nothing without a pair
     exchange_orders = []
     if st.session_state.selected_account and st.session_state.selected_connector:
         try:
             response = backend_api_client.trading.search_exchange_orders(
                 account_names=[st.session_state.selected_account],
                 connector_names=[st.session_state.selected_connector],
+                trading_pairs=trading_pairs,
                 start_time=start_ms,
                 end_time=end_ms,
-                limit=200,
+                limit=ORDER_HISTORY_LIMIT,
             )
             exchange_orders = _extract_data(response)
         except Exception:
             pass
 
-    return db_orders + exchange_orders
+    cut_short = any(len(orders) >= ORDER_HISTORY_LIMIT for orders in (db_orders, exchange_orders))
+    return db_orders + exchange_orders, cut_short
 
 
 def get_order_book(connector, trading_pair, depth=10, quiet=False):
@@ -366,6 +422,7 @@ def place_order(order_data):
     """Place a trading order."""
     try:
         response = backend_api_client.trading.place_order(**order_data)
+        clear_active_orders_cache()
         if response.get("status") == "submitted":
             st.success(f"Order placed successfully! Order ID: {response.get('order_id')}")
             return True
@@ -615,6 +672,7 @@ def render_orders_table(orders_data):
                         order.get("_connector_name_full") or order.get("connector_name", ""),
                         order.get("client_order_id", "")
                     )
+            clear_active_orders_cache()
             st.rerun()
 
 
@@ -853,22 +911,17 @@ def _price_key(price):
 
 
 def get_open_order_levels(connector, trading_pair):
-    """Get the user's open orders for the selected account, grouped by price level and side."""
+    """Get the open orders for the selected account, grouped by price level and side."""
     levels = {"BUY": {}, "SELL": {}}
     account = st.session_state.selected_account
     if not account:
         return levels
     try:
-        response = backend_api_client.trading.get_active_orders(
-            account_names=[account],
-            connector_names=[connector],
-            trading_pairs=[trading_pair],
-            limit=100,
-        )
+        orders = _fetch_pair_orders(get_server_cache_key(), account, connector, trading_pair)
     except Exception:
         return levels
 
-    for order in _extract_data(response):
+    for order in orders:
         if not isinstance(order, dict) or order.get("trading_pair") != trading_pair:
             continue
         if order.get("connector_name") and order.get("connector_name") != connector:
@@ -983,8 +1036,6 @@ def render_coindcx_orderbook(order_book, current_price, trading_pair, my_orders=
         v = float(v)
         return f"{v:,.4f}" if v < 1000 else f"{v:,.2f}"
 
-    shown_mine = []  
-
     def book_row(item, side_class, max_vol, my_levels):
         price = float(item["price"])
         qty = float(item["amount"])
@@ -994,7 +1045,6 @@ def render_coindcx_orderbook(order_book, current_price, trading_pair, my_orders=
         classes = f"ob-row {side_class}"
         title = ""
         if mine_qty:
-            shown_mine.append(mine_qty)
             classes += " ob-mine"
             title = f' title="Your open order: {html.escape(fmt_qty(mine_qty))} {base_token}"'
         return (
@@ -1040,7 +1090,15 @@ def render_coindcx_orderbook(order_book, current_price, trading_pair, my_orders=
     total_mine = sum(len(levels) for levels in my_orders.values())
     legend_html = ""
     if total_mine:
-        hidden = total_mine - len(shown_mine)
+        # Only orders priced beyond the last shown level of a shown side: an order inside the range may still
+        # have no row of its own, e.g. when the exchange groups price levels
+        hidden = 0
+        if view != "Bids":
+            last_ask = max(_price_key(a["price"]) for a in asks_display)
+            hidden += sum(price > last_ask for price in my_orders["SELL"])
+        if view != "Asks":
+            last_bid = min(_price_key(b["price"]) for b in bids)
+            hidden += sum(price < last_bid for price in my_orders["BUY"])
         legend_html = (
             f'<div class="ob-legend"><b>●</b> Your open orders'
             + (f' · {hidden} outside the visible depth' if hidden > 0 else '')
@@ -1260,12 +1318,18 @@ def render_active_orders_tab():
         st.info("Select an account to view active orders.")
         return
 
-    supports_pairless, can_fetch_exchange = get_active_orders_capability(connector)
+    capability = get_active_orders_capability(connector)
+    supports_pairless, can_fetch_exchange = capability or (False, False)
 
     trading_pairs = []
     pairs_raw = ""
 
-    if supports_pairless:
+    if capability is None:
+        st.warning(
+            "🤖 Showing bot-tracked orders across all trading pairs. Couldn't check whether this exchange "
+            "can list orders placed on its website or app, so those aren't shown. The API server may need updating."
+        )
+    elif supports_pairless:
         st.success(
             "✅ All open orders for this exchange are fetched automatically, including orders "
             "placed on the exchange website or app — no trading pair needed."
@@ -1294,9 +1358,11 @@ def render_active_orders_tab():
             )
         with btn_col:
             if st.button("🔄 Refresh", use_container_width=True, key="refresh_active_orders"):
+                clear_active_orders_cache()
                 st.rerun()
     else:
         if st.button("🔄 Refresh", key="refresh_active_orders"):
+            clear_active_orders_cache()
             st.rerun()
 
     if pairs_raw:
@@ -1307,8 +1373,11 @@ def render_active_orders_tab():
         trading_pairs = [p for p in trading_pairs if is_valid_pair(p)]
 
     with st.spinner("Fetching active orders..."):
-        orders = get_active_orders(account, connector, trading_pairs or None)
-    render_orders_table(orders)
+        orders = get_active_orders(
+            account, connector, trading_pairs, include_exchange=supports_pairless or bool(trading_pairs)
+        )
+    if orders is not None:
+        render_orders_table(orders)
 
 
 def _parse_mixed_timestamp(value):
@@ -1330,7 +1399,7 @@ def render_order_history_table():
     picker_min = today - datetime.timedelta(days=730)
     picker_max = today
 
-    filter_col1, filter_col2, filter_col3 = st.columns(3)
+    filter_col1, filter_col2, pair_filter_col, filter_col3 = st.columns(4)
     with filter_col1:
         start_date = st.date_input(
             "From",
@@ -1347,11 +1416,28 @@ def render_order_history_table():
             max_value=picker_max,
             key="order_history_end_date",
         )
+    with pair_filter_col:
+        selected_pair = st.session_state.selected_market.get("trading_pair")
+        pair_choice = st.selectbox(
+            "Trading pair",
+            [selected_pair, ALL_PAIRS] if selected_pair else [ALL_PAIRS],
+            key=f"order_history_pair_{selected_pair}",
+            help="Some exchanges only return their trades for a specific pair, so "
+                 f"'{ALL_PAIRS}' may leave those out.",
+        )
     if start_date > end_date:
         st.warning("'From' date is after 'To' date - showing no results.")
         return
 
-    order_history = get_order_history(start_date=start_date, end_date=end_date, tz=local_tz)
+    order_history, cut_short = get_order_history(
+        start_date=start_date, end_date=end_date, tz=local_tz,
+        trading_pair=None if pair_choice == ALL_PAIRS else pair_choice,
+    )
+    if cut_short:
+        st.warning(
+            f"Only {ORDER_HISTORY_LIMIT} orders are read per source, so some may be missing. "
+            "Pick a shorter date range or a single pair."
+        )
     if not order_history:
         st.info("No orders found for the selected date range.")
         return
