@@ -320,7 +320,18 @@ def render_report_payload(payload):
     failures = payload.get("failures") or []
     if failures:
         with st.expander(f"Failures ({summary.get('failed_results', len(failures))})", expanded=False):
-            st.dataframe(pd.DataFrame(failures), use_container_width=True, hide_index=True)
+            for failure in failures:
+                if not isinstance(failure, dict):
+                    st.code(str(failure), language=None, wrap_lines=True)
+                    continue
+                label = " · ".join(str(failure[key]) for key in ("connector", "trading_pair", "month")
+                                   if failure.get(key) not in (None, ""))
+                details = {key: value for key, value in failure.items()
+                           if key not in ("connector", "trading_pair", "month", "error")}
+                st.markdown(f"**{label or 'Failure'}**")
+                st.code(str(failure.get("error") or details or "No error message"), language=None, wrap_lines=True)
+                if details and failure.get("error"):
+                    st.caption(", ".join(f"{key}: {value}" for key, value in details.items()))
     return True
 
 
