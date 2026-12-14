@@ -540,7 +540,6 @@ def schedules_to_overview_df(schedules):
                 "Next run": item.get("next_run_at"),
                 "Last run": item.get("last_run_at") or "—",
                 "Status": status,
-                "Email": ", ".join(item.get("notify_emails") or []) or "—",
             }
         )
     df = pd.DataFrame(rows)
