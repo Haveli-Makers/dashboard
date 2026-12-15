@@ -19,7 +19,8 @@ reads everything through the api-server's `/metrics` endpoints. Times are IST.
 
 Pick the account at the top. The line under it says how its monitor reads the account (following its stream, or over
 REST), when it last checked, and what it couldn't read. **Refresh** sets how often the open tab reads again (2, 5 or 10
-seconds, or Off to keep it still); the time range (5 minutes to 3 days) applies to every tab.
+seconds, or Off to keep it still); the time range (a dropdown, from 1 second to 3 days) applies to every tab. Under 5
+minutes the charts get every row as written, each line starting at the range's start with the value in effect then.
 
 - **Balances**: what the account holds now per asset (total, available, and the part held by open orders), and one
   asset over time: Total at first, with Available and In orders as chips to add.
@@ -50,11 +51,13 @@ seconds, or Off to keep it still); the time range (5 minutes to 3 days) applies 
 - On the order charts (Open orders, and Compare's prices), **Price axis** stretches the price axis: it reaches 2% beyond
   the market at first (from the lowest best bid to the highest best ask in the range); ± 1%, ± 0.5% and ± 0.2% stretch
   it further, spreading the lines apart; All orders fits every order. Orders outside the view are named under the
-  chart. The choice stays through refreshes. To stretch time, pick a shorter range (down to 5 minutes).
+  chart. The choice stays through refreshes. To stretch time, pick a shorter range (down to 1 second).
 - The hover answers wherever the pointer is, with the values in effect at that moment.
 - Inside a chart, drag a box to zoom, drag the end of an axis to stretch just that axis (the middle of an axis pans
   it), or use the mouse wheel. Your view stays through refreshes and tab switches while new data keeps coming in;
   double-click to go back to the page's view. Changing the pair, time range or Price axis starts from the page's view.
+- The last button in a chart's toolbar (top right, on hover) shows the chart full screen; it keeps updating there, and
+  Esc or the button again leaves it.
 - The charts are drawn by `frontend/components/live_plotly`, which keeps each chart on the page and updates it in place
   (Streamlit's own chart would be drawn anew on every refresh, losing the zoom).
 

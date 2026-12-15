@@ -39,8 +39,10 @@ chose to monitor exchange accounts first, so the account page is the one in the 
    messages in the last minute and any reconnects, or "read over REST"), when it last checked over REST, and anything
    it couldn't read. A warning means the monitor stopped (nothing new for over a minute over REST, over 150 s with the
    stream, which checks every 60 s) or the exchange refused a read.
-3. Pick the time range, from 5 minutes to 3 days, and how often the open tab reads again: **Refresh** 2, 5 (the
-   default) or 10 seconds, or Off to read a table without it moving.
+3. Pick the time range from the dropdown, from 1 second to 3 days (1, 5 and 30 seconds, 1, 5 and 15 minutes, 1, 6
+   and 24 hours, 3 days), and how often the open tab reads again: **Refresh** 2, 5 (the default) or 10 seconds, or
+   Off to read a table without it moving. Under 5 minutes the charts get every row as written, each line starting at
+   the range's start with the value in effect then, so even 1 second shows the book and the orders across it.
 4. The tabs:
    - **Balances**: per asset, total, available, and the part held by open orders; below, one asset over time as
      steps: Total at first, with Available and In orders as chips to add. The axis fits the lines shown.
@@ -69,10 +71,12 @@ chose to monitor exchange accounts first, so the account page is the one in the 
      refreshes and tab switches. The legend is only a key.
    - **Price axis** (Open orders, Compare) stretches the price axis: 2% beyond the market at first, then ± 1%, ± 0.5%
      and ± 0.2% spread the lines further apart; All orders fits every order. Orders outside the view are named under
-     the chart. To stretch time, pick a shorter range (down to 5 minutes).
+     the chart. To stretch time, pick a shorter range (down to 1 second).
    - The hover answers wherever the pointer is, with the values in effect at that moment.
    - Inside a chart: drag a box to zoom, drag an axis's end to stretch that axis, or use the mouse wheel. Your view
      stays through refreshes and tab switches; double-click goes back to the page's view.
+   - **Full screen**: the last button in a chart's toolbar (top right, on hover) shows the chart on the whole screen.
+     It keeps updating there; Esc or the button again leaves it. Tables have Streamlit's own full-screen button.
 
 Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 

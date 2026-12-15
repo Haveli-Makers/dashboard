@@ -8,7 +8,7 @@ component has a fixed identity (its key): each rerun sends the new figure to the
 pair, time range or price view) to start again from the figure's own view.
 
 The reader's axis ranges also come back to the page and are kept in st.session_state, so a chart drawn anew (after a
-tab switch) starts from them while the revision is unchanged.
+tab switch) starts from them while the revision is unchanged. A button in the chart's toolbar shows it full screen.
 
 plotly.js comes from the installed plotly package, the version plotly.py writes figures for: it is copied next to
 index.html into a cache folder when this module loads. Nothing is loaded from the internet.
