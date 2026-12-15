@@ -12,7 +12,7 @@ st.text("Create a config for cross-exchange arbitrage (cross_arb): buy where the
 
 get_default_config_loader("cross_arb")
 
-inputs = user_inputs()
+inputs, errors = user_inputs()
 st.session_state["default_config"].update(inputs)
 
 with st.expander("Trade Economics", expanded=True):
@@ -35,7 +35,10 @@ with st.expander("Config Preview (YAML)", expanded=False):
     st.code(yaml.safe_dump(dict(st.session_state["default_config"]), sort_keys=False), language="yaml")
 
 st.write("---")
-render_save_config(
-    st.session_state["default_config"]["id"],
-    st.session_state["default_config"],
-)
+if errors:
+    st.error(f"Fix {len(errors)} error(s) above before saving: " + " ".join(errors))
+else:
+    render_save_config(
+        st.session_state["default_config"]["id"],
+        st.session_state["default_config"],
+    )
