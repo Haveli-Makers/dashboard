@@ -10,6 +10,7 @@ class MetricsRouter(BaseRouter):
     """
     Monitoring: what bots, account monitors and the API's bot health watcher store in InfluxDB.
     Windows are in minutes (5 to 4320, the most InfluxDB 3 Core reads in one query) and end at `end` (UTC) or now.
+    The account methods that draw over time also take `seconds`, for windows under 5 minutes; it replaces minutes.
     Every endpoint except get_health answers 503 while monitoring is off on the API (INFLUXDB_ENABLED).
     """
 
@@ -18,6 +19,11 @@ class MetricsRouter(BaseRouter):
         """Leaves out unset parameters, so the API uses its own defaults for them."""
         return {key: value.isoformat() if isinstance(value, datetime) else value
                 for key, value in params.items() if value is not None}
+
+    @staticmethod
+    def _length(minutes: int, seconds: Optional[int]) -> Dict[str, int]:
+        """A window's length as the API takes it: seconds when given, otherwise minutes."""
+        return {"seconds": seconds} if seconds is not None else {"minutes": minutes}
 
     async def get_health(self) -> Dict[str, Any]:
         """Whether monitoring is on, whether InfluxDB answers, and the bot health watcher's last check."""
@@ -70,33 +76,36 @@ class MetricsRouter(BaseRouter):
         """Per market, the latest sample and the seconds since its order book last changed."""
         return await self._get("/metrics/feeds")
 
-    async def get_market(self, exchange: str, pair: str, minutes: int = 60, end: End = None) -> List[Dict[str, Any]]:
+    async def get_market(self, exchange: str, pair: str, minutes: int = 60, end: End = None,
+                         seconds: Optional[int] = None) -> List[Dict[str, Any]]:
         """One market over time: best bid and ask, mid price, spread %, depth within 1% of mid, order book age."""
-        return await self._get("/metrics/market",
-                               params=self._params(exchange=exchange, pair=pair, minutes=minutes, end=end))
+        return await self._get("/metrics/market", params=self._params(exchange=exchange, pair=pair, end=end,
+                                                                      **self._length(minutes, seconds)))
 
     async def get_accounts(self) -> List[Dict[str, Any]]:
         """Accounts an account monitor wrote about in the last day, each with its latest update (age_s, errors)."""
         return await self._get("/metrics/accounts")
 
-    async def get_balances(self, account: str, exchange: str, minutes: int = 360, end: End = None) -> Dict[str, Any]:
+    async def get_balances(self, account: str, exchange: str, minutes: int = 360, end: End = None,
+                           seconds: Optional[int] = None) -> Dict[str, Any]:
         """One account's balances: `latest` per asset, and `history` (total and available per asset over time)."""
-        return await self._get("/metrics/balances",
-                               params=self._params(account=account, exchange=exchange, minutes=minutes, end=end))
+        return await self._get("/metrics/balances", params=self._params(account=account, exchange=exchange, end=end,
+                                                                        **self._length(minutes, seconds)))
 
     async def get_account_orders(self, account: str, exchange: str) -> Dict[str, Any]:
         """One account's open orders now, whoever placed them, with the monitor's mode, checked_age_s and error."""
         return await self._get("/metrics/account-orders", params=self._params(account=account, exchange=exchange))
 
     async def get_account_order_history(self, account: str, exchange: str, pair: str, minutes: int = 60,
-                                        end: End = None) -> Dict[str, Any]:
+                                        end: End = None, seconds: Optional[int] = None) -> Dict[str, Any]:
         """One account's orders on one pair over the window: price, one segment per order and price, and fills."""
         return await self._get("/metrics/account-order-history",
-                               params=self._params(account=account, exchange=exchange, pair=pair, minutes=minutes,
-                                                   end=end))
+                               params=self._params(account=account, exchange=exchange, pair=pair, end=end,
+                                                   **self._length(minutes, seconds)))
 
     async def get_fills(self, account: str, exchange: str, minutes: int = 1440, end: End = None,
-                        pair: Optional[str] = None, limit: int = 500) -> List[Dict[str, Any]]:
-        """One account's fills in the window, newest first."""
-        params = self._params(account=account, exchange=exchange, minutes=minutes, end=end, pair=pair, limit=limit)
+                        pair: Optional[str] = None, limit: int = 500, seconds: Optional[int] = None) -> List[Dict[str, Any]]:
+        """One account's fills in the window, newest first, each trade once."""
+        params = self._params(account=account, exchange=exchange, end=end, pair=pair, limit=limit,
+                              **self._length(minutes, seconds))
         return await self._get("/metrics/fills", params=params)

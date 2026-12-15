@@ -6,6 +6,8 @@
   same, even though the page recomputes its axis ranges from new data each time. A double-click drops it, back to the
   page's own view. The view is also sent back to the page (debounced), so a chart drawn anew (after a tab switch)
   starts from it again.
+  A button in the chart's toolbar shows the chart full screen (the browser's full screen; Esc or the button again
+  leaves it). It keeps updating there, and keeps the reader's view.
 -->
 <html>
 <head>
@@ -27,6 +29,10 @@
   let readerView = null;    // {axis: [from, to]} the reader set, laid over each update; null: the page's own view
   let frameHeight = 0;
   let reportTimer = null;
+  const FULL_SCREEN = {width: 24, height: 24,
+                       path: "M3 3h7v2H5v5H3V3zm11 0h7v7h-2V5h-5V3zM3 14h2v5h5v2H3v-7zm16 5v-5h2v7h-7v-2h5z"};
+  const LEAVE_FULL_SCREEN = {width: 24, height: 24,
+                             path: "M8 3h2v7H3V8h5V3zm6 0h2v5h5v2h-7V3zM3 14h7v7H8v-5H3v-2zm11 0h7v2h-5v5h-2v-7z"};
 
   function send(type, data) {
     window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, data || {}), "*");
@@ -98,20 +104,48 @@
     });
   }
 
+  function fullScreen() {
+    return document.fullscreenElement === document.documentElement;
+  }
+
+  // The chart's frame goes full screen (Streamlit lets component frames do it); the chart then takes its height.
+  function toggleFullScreen() {
+    if (fullScreen()) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+
+  // The same two button objects every time: plotly redraws the whole chart when its config changes.
+  const ENTER_BUTTON = {name: "Full screen", icon: FULL_SCREEN, click: toggleFullScreen};
+  const LEAVE_BUTTON = {name: "Leave full screen (Esc)", icon: LEAVE_FULL_SCREEN, click: toggleFullScreen};
+
   function draw() {
     const args = last.args;
     const spec = args.spec || {data: [], layout: {}};
     const layout = themed(Object.assign({}, spec.layout || {}), last.theme);
     layout.uirevision = args.revision;
-    layout.height = args.height;
+    layout.height = fullScreen() ? window.innerHeight : args.height;
     layout.autosize = true;
     delete layout.width;
+    if (layout.height !== args.height && layout.legend && layout.legend.y < 0) {
+      // A legend under the chart sits a fixed distance below the plot: keep that distance at the new height.
+      const scale = Math.max(args.height - 100, 100) / Math.max(layout.height - 100, 100);
+      layout.legend = Object.assign({}, layout.legend, {y: layout.legend.y * scale});
+    }
     for (const [name, range] of Object.entries(readerView || {})) {
       layout[name] = Object.assign({}, layout[name] || {}, {range: range, autorange: false});
     }
+    document.documentElement.style.background = fullScreen() ?
+      ((last.theme && last.theme.backgroundColor) || "#0e1117") : "transparent";
     const config = Object.assign({responsive: true}, args.config || {}, {doubleClick: false});
+    config.modeBarButtonsToAdd = [fullScreen() ? LEAVE_BUTTON : ENTER_BUTTON];
     return Plotly.react(chart, spec.data || [], layout, config);
   }
+
+  // Entering or leaving full screen, and resizing while in it, draws the chart at the new height.
+  document.addEventListener("fullscreenchange", () => { if (last) draw(); });
+  window.addEventListener("resize", () => {
+    if (last && fullScreen() && chart._fullLayout && chart._fullLayout.height !== window.innerHeight) draw();
+  });
 
   window.addEventListener("message", (event) => {
     const message = event.data;

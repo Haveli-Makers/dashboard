@@ -11,8 +11,8 @@ hummingbot bot that never trades and holds the account's keys), read through the
                 every other series (spread, depth, book age, a balance) in its own chart below
 
 Where the exchange has an account stream (CoinDCX), the monitor writes every change as it happens; the page shows it
-at the next refresh (every 2, 5 or 10 s). Times are IST. Needs an api-server with monitoring on (INFLUXDB_ENABLED)
-and an account monitor running.
+at the next refresh (every 2, 5 or 10 s). Time ranges go from 1 second to 3 days. Times are IST. Needs an api-server
+with monitoring on (INFLUXDB_ENABLED) and an account monitor running.
 """
 import asyncio
 import math
@@ -29,7 +29,11 @@ from frontend.st_utils import get_backend_api_client, initialize_st_page
 
 TZ = "Asia/Kolkata"
 REFRESH = {"Off": None, "2 s": 2, "5 s": 5, "10 s": 10}
-RANGES = {"5 min": 5, "15 min": 15, "1 hour": 60, "6 hours": 360, "24 hours": 1440, "3 days": 4320}
+# Time ranges in seconds. Under 5 minutes the api-server sends every row as written, and each line starts at the range's
+# start with the value in effect then, so even a 1-second range draws the book and the orders across it.
+RANGES = {"1 sec": 1, "5 sec": 5, "30 sec": 30, "1 min": 60, "5 min": 300, "15 min": 900, "1 hour": 3600,
+          "6 hours": 6 * 3600, "24 hours": 24 * 3600, "3 days": 3 * 24 * 3600}
+SHORT_RANGE_S = 300
 # The monitor checks the account over REST every 60 s when it follows the stream, and every 5 s otherwise (the
 # defaults): this long without an update means it isn't running.
 STALE_S = {"stream": 150, "rest": 60}
@@ -82,6 +86,18 @@ def explain(status: int, message: str) -> str:
     if status == 404:
         return "This api-server has no account monitoring endpoints (/metrics/accounts). It needs a newer version."
     return f"The api-server refused the request ({status}): {message}"
+
+
+def window(seconds: int) -> Dict[str, int]:
+    """A time range as the api-server takes it: minutes from 5 minutes up, seconds under that."""
+    return {"minutes": seconds // 60} if seconds >= SHORT_RANGE_S else {"seconds": seconds}
+
+
+def one_per_trade(fills: pd.DataFrame) -> pd.DataFrame:
+    """Each trade once. The api-server already sends each trade once; an older one could send a trade twice for a few
+    minutes after an account monitor restarted (it writes the last day's trades again)."""
+    keys = [column for column in ("pair", "side", "trade_id") if column in fills]
+    return fills.drop_duplicates(subset=keys).reset_index(drop=True) if keys and not fills.empty else fills
 
 
 # ------------------------------------------------------------------------------------------- formatting helpers
@@ -268,7 +284,7 @@ def sampling_note(every: Optional[int]) -> str:
 
 
 def fill_frame(rows) -> pd.DataFrame:
-    fills = frame(rows)
+    fills = one_per_trade(frame(rows))
     if not fills.empty:
         fills["time"] = local(fills["time"])
         for column in ("price", "amount"):
@@ -293,6 +309,14 @@ def style(figure: go.Figure, height: int, revision: str, title: Optional[str] = 
     figure.update_xaxes(showspikes=True, spikemode="across", spikedash="solid", spikethickness=1,
                         spikecolor=CROSSHAIR, hoverformat="%d %b %H:%M:%S")
     return figure
+
+
+def draw(figure: go.Figure, key: str, revision: str, seconds: int):
+    """Draws a chart that keeps the reader's view through refreshes. Under 5 minutes the hover gives the time to the
+    millisecond."""
+    if seconds < SHORT_RANGE_S:
+        figure.update_xaxes(hoverformat="%H:%M:%S.%L")
+    live_plotly_chart(figure, key, revision, CHART_CONFIG)
 
 
 def price_axis(decimals: int, focus: Optional[List[float]] = None) -> Dict[str, Any]:
@@ -526,9 +550,9 @@ def status_line(metrics: Any, account: str, exchange: str):
                + (f" · couldn't read {', '.join(unread)}" if unread else ""))
 
 
-def balances_view(metrics: Any, account: str, exchange: str, minutes: int):
+def balances_view(metrics: Any, account: str, exchange: str, seconds: int):
     try:
-        data = call(metrics.get_balances, account=account, exchange=exchange, minutes=minutes)
+        data = call(metrics.get_balances, account=account, exchange=exchange, **window(seconds))
     except MonitoringError as e:
         st.error(str(e))
         return
@@ -557,20 +581,20 @@ def balances_view(metrics: Any, account: str, exchange: str, minutes: int):
     if not lines:
         st.caption("Pick a line to draw.")
         return
-    revision = f"balance-{account}-{exchange}-{asset}-{minutes}"
-    live_plotly_chart(balance_figure(series, asset, lines, minutes, revision), "am_balance_chart", revision, CHART_CONFIG)
+    revision = f"balance-{account}-{exchange}-{asset}-{seconds}"
+    draw(balance_figure(series, asset, lines, seconds, revision), "am_balance_chart", revision, seconds)
     st.caption("Steps: a balance holds until it changes (the last value in each time step). Hover anywhere for the "
                "balances at that moment; the axis fits the lines shown. \"In orders\" is the part held by open orders.")
 
 
-def balance_figure(series: pd.DataFrame, asset: str, lines: Sequence[str], minutes: int, revision: str) -> go.Figure:
+def balance_figure(series: pd.DataFrame, asset: str, lines: Sequence[str], seconds: int, revision: str) -> go.Figure:
     """The picked balances as steps, laid on a time grid so the hover gives the balance in effect at any moment.
     The axis fits the lines shown; it isn't pulled down to 0."""
     data = pd.DataFrame({"time": series["time"].astype("datetime64[ns]"), "total": series["total"].map(num),
                          "available": series["available"].map(num)}).dropna(subset=["time"]).sort_values("time")
     data["in_orders"] = (data["total"] - data["available"]).clip(lower=0)
     end = now_local()
-    start = max(data["time"].min(), end - pd.Timedelta(minutes=minutes))
+    start = max(data["time"].min(), end - pd.Timedelta(seconds=seconds))
     grid = pd.DataFrame({"time": pd.date_range(start, end, periods=BALANCE_GRID_POINTS).astype("datetime64[ns]")})
     times = pd.concat([data[["time"]], grid]).drop_duplicates().sort_values("time")
     filled = pd.merge_asof(times, data, on="time", direction="backward")
@@ -627,7 +651,7 @@ def orders_figure(price: pd.DataFrame, segments: pd.DataFrame, fills: pd.DataFra
     return figure, far_note(far, price, decimals)
 
 
-def orders_view(metrics: Any, account: str, exchange: str, minutes: int):
+def orders_view(metrics: Any, account: str, exchange: str, seconds: int):
     try:
         data = call(metrics.get_account_orders, account=account, exchange=exchange)
     except MonitoringError as e:
@@ -640,7 +664,7 @@ def orders_view(metrics: Any, account: str, exchange: str, minutes: int):
         return
     read = (f"live from the account's stream (checked against REST {duration(age)} ago)" if mode == "stream"
             else f"read from the exchange {duration(age)} ago")
-    orders_chart(metrics, account, exchange, minutes)
+    orders_chart(metrics, account, exchange, seconds)
     if orders.empty:
         st.markdown("**Open orders:** none right now.")
         st.caption(f"The account's open orders, {read}.")
@@ -670,7 +694,7 @@ def orders_view(metrics: Any, account: str, exchange: str, minutes: int):
                + short_lived)
 
 
-def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
+def orders_chart(metrics: Any, account: str, exchange: str, seconds: int):
     """One pair's orders over the time range, on its price."""
     pairs = account_pairs(metrics, exchange)
     if not pairs:
@@ -686,7 +710,7 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
         return
     try:
         history = call(metrics.get_account_order_history, account=account, exchange=exchange, pair=pair,
-                       minutes=minutes)
+                       **window(seconds))
     except MonitoringError as e:
         st.error(str(e))
         return
@@ -694,9 +718,9 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
     if price.empty and segments.empty:
         st.caption(f"No prices or orders for {pair} in this time range.")
         return
-    revision = f"orders-{account}-{exchange}-{pair}-{minutes}-{reach}"
+    revision = f"orders-{account}-{exchange}-{pair}-{seconds}-{reach}"
     figure, note = orders_figure(price, segments, fill_frame(history.get("fills")), pair, revision, lines, reach)
-    live_plotly_chart(figure, "am_orders_chart", revision, CHART_CONFIG)
+    draw(figure, "am_orders_chart", revision, seconds)
     st.caption("Each line is an order at its price, from when it was seen open until it was filled or cancelled; a "
                "step is a price change. Triangles are fills. Hover anywhere for the orders open at that moment and "
                "how far each is from the best bid or ask. Price axis stretches the price axis; so does dragging an "
@@ -706,9 +730,9 @@ def orders_chart(metrics: Any, account: str, exchange: str, minutes: int):
         st.caption(note)
 
 
-def fills_view(metrics: Any, account: str, exchange: str, minutes: int):
+def fills_view(metrics: Any, account: str, exchange: str, seconds: int):
     try:
-        fills = frame(call(metrics.get_fills, account=account, exchange=exchange, minutes=minutes))
+        fills = one_per_trade(frame(call(metrics.get_fills, account=account, exchange=exchange, **window(seconds))))
     except MonitoringError as e:
         st.error(str(e))
         return
@@ -766,7 +790,7 @@ def feed_status(book_age: Any, sample_age: Any) -> str:
     return "🟢 OK"
 
 
-def market_view(metrics: Any, account: str, exchange: str, minutes: int):
+def market_view(metrics: Any, account: str, exchange: str, seconds: int):
     try:
         feeds = frame(call(metrics.get_feeds))
         markets = [market for market in call(metrics.get_markets) or [] if market.get("exchange") == exchange]
@@ -791,7 +815,7 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
     pairs = [market["pair"] for market in markets]
     pair = st.selectbox("Pair", pairs, key="am_market_pair", persist_state="page")
     try:
-        series = price_frame(call(metrics.get_market, exchange=exchange, pair=pair, minutes=minutes))
+        series = price_frame(call(metrics.get_market, exchange=exchange, pair=pair, **window(seconds)))
     except MonitoringError as e:
         st.error(str(e))
         return
@@ -799,7 +823,7 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
         st.caption("No samples of this pair in this window.")
         return
     digits = price_digits(series["mid_price"])
-    revision = f"market-{exchange}-{pair}-{minutes}"
+    revision = f"market-{exchange}-{pair}-{seconds}"
     lines = line_picker(["best bid", "best ask", "mid"], ["best bid", "best ask"], "am_market_lines")
     if lines:
         figure = go.Figure()
@@ -807,7 +831,7 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
                                             if name in lines])
         style(figure, 320, revision, "Best bid, best ask and mid")
         figure.update_layout(yaxis=price_axis(digits), showlegend=len(lines) > 1)
-        live_plotly_chart(figure, "am_price_chart", f"{revision}-price", CHART_CONFIG)
+        draw(figure, "am_price_chart", f"{revision}-price", seconds)
     quote = pair.split("-")[-1]
 
     def column(name: str) -> pd.Series:
@@ -817,17 +841,17 @@ def market_view(metrics: Any, account: str, exchange: str, minutes: int):
                         label="Depth lines")
     left, right = st.columns(2)
     with left:
-        live_plotly_chart(series_chart(series["time"], [("spread", column("spread_pct"), SERIES_COLORS["Spread %"], "hv",
-                                                         "%{y:.4f}%")], "Spread %", f"{revision}-spread"),
-                          "am_spread_chart", f"{revision}-spread", CHART_CONFIG)
+        spread = [("spread", column("spread_pct"), SERIES_COLORS["Spread %"], "hv", "%{y:.4f}%")]
+        draw(series_chart(series["time"], spread, "Spread %", f"{revision}-spread"), "am_spread_chart",
+             f"{revision}-spread", seconds)
     with right:
         depth_lines = [line for line in (
             ("bids within 1%", column("bid_depth_1pct"), SIDE_COLORS["BUY"], "hv", f"%{{y:,.0f}} {quote}"),
             ("asks within 1%", column("ask_depth_1pct"), SIDE_COLORS["SELL"], "hv", f"%{{y:,.0f}} {quote}"))
             if line[0] in depth]
         if depth_lines:
-            live_plotly_chart(series_chart(series["time"], depth_lines, "Depth within 1% of mid (quote)",
-                                           f"{revision}-depth"), "am_depth_chart", f"{revision}-depth", CHART_CONFIG)
+            draw(series_chart(series["time"], depth_lines, "Depth within 1% of mid (quote)", f"{revision}-depth"),
+                 "am_depth_chart", f"{revision}-depth", seconds)
     ages = column("book_age_s").map(num).dropna()
     book = (f" The order book last changed {duration(ages.iloc[-1])} ago; the longest it stayed unchanged in this "
             f"range: {duration(ages.max())}." if not ages.empty else "")
@@ -841,7 +865,7 @@ MARKET_COLUMNS = {"Best bid": "best_bid", "Best ask": "best_ask", "Mid price": "
 BALANCE_COLUMNS = {"Balance: total": "total", "Balance: available": "available", "Balance: in orders": "in_orders"}
 
 
-def compare_view(metrics: Any, account: str, exchange: str, minutes: int):
+def compare_view(metrics: Any, account: str, exchange: str, seconds: int):
     """Up to three series on one time axis: the prices together on one chart, every other kind of value in its own
     short chart underneath (one scale per chart, so two lines never look related only because two scales line up)."""
     pairs = account_pairs(metrics, exchange)
@@ -859,11 +883,11 @@ def compare_view(metrics: Any, account: str, exchange: str, minutes: int):
         st.info(f"No market data from {exchange} in the last day, so there is no pair to show.")
         return
     try:
-        market = price_frame(call(metrics.get_market, exchange=exchange, pair=pair, minutes=minutes)
+        market = price_frame(call(metrics.get_market, exchange=exchange, pair=pair, **window(seconds))
                              if needs_market else [])
         history = (call(metrics.get_account_order_history, account=account, exchange=exchange, pair=pair,
-                        minutes=minutes) if needs_orders else {})
-        balances = frame((call(metrics.get_balances, account=account, exchange=exchange, minutes=minutes) or {})
+                        **window(seconds)) if needs_orders else {})
+        balances = frame((call(metrics.get_balances, account=account, exchange=exchange, **window(seconds)) or {})
                          .get("history") if needs_balances else [])
     except MonitoringError as e:
         st.error(str(e))
@@ -874,12 +898,12 @@ def compare_view(metrics: Any, account: str, exchange: str, minutes: int):
         if assets:
             asset = st.selectbox("Asset", assets, key="am_compare_asset", persist_state="page")
     reach = price_view_picker("am_compare_view") if any(name in PRICE_SERIES for name in picked) else None
-    revision = f"compare-{account}-{exchange}-{pair}-{asset}-{minutes}-{reach}-{'|'.join(picked)}"
+    revision = f"compare-{account}-{exchange}-{pair}-{asset}-{seconds}-{reach}-{'|'.join(picked)}"
     figure, note = compare_figure(picked, pair or "", market, history, balances, asset, revision, reach)
     if not figure.data:
         st.info("Nothing to draw for these series in this time range.")
         return
-    live_plotly_chart(figure, "am_compare_chart", revision, CHART_CONFIG)
+    draw(figure, "am_compare_chart", revision, seconds)
     st.caption(f"{pair or ''} over the time range. Prices share the top chart; every other series has its own chart "
                "below it, on the same time axis. Hover anywhere for every series at that moment."
                + sampling_note(history.get("sampled_every_s") if needs_orders else None))
@@ -1013,14 +1037,14 @@ if not accounts:
 names = [f"{account['account']} · {account['exchange']}" for account in accounts]
 picked = st.selectbox("Account", names, key="am_account")
 account = accounts[names.index(picked)]
-range_column, refresh_column = st.columns([3, 2])
-range_label = range_column.segmented_control("Time range", list(RANGES), default="1 hour", required=True,
-                                             key="am_range")
+range_column, refresh_column, _ = st.columns([2, 2, 3])
+range_label = range_column.selectbox("Time range", list(RANGES), index=list(RANGES).index("1 hour"), key="am_range",
+                                     help="How far back the charts and the Fills tab go, from 1 second to 3 days.")
 refresh_label = refresh_column.segmented_control("Refresh", list(REFRESH), default="5 s", required=True,
                                                  key="am_refresh",
                                                  help="How often the page reads again. Off keeps it still, for reading "
                                                       "and for zooming into a chart: a refresh redraws the charts.")
-window = RANGES[range_label]
+range_s = RANGES[range_label]
 refresh = REFRESH[refresh_label]
 st.fragment(status_line, run_every=refresh)(metrics_router, account["account"], account["exchange"])
 
@@ -1030,6 +1054,6 @@ for tab, view in zip(tabs, (balances_view, orders_view, fills_view, market_view,
         continue
     with tab:
         try:  # one broken view must not blank the page
-            st.fragment(view, run_every=refresh)(metrics_router, account["account"], account["exchange"], window)
+            st.fragment(view, run_every=refresh)(metrics_router, account["account"], account["exchange"], range_s)
         except Exception as e:
             st.exception(e)
