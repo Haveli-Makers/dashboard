@@ -72,6 +72,9 @@ def render_credential_row(account_name: str, credential_details: dict[str, Any])
     row_key = f"{account_name}_{connector_name}_{alias or 'master'}"
 
     with st.container(border=True):
+        if credential_details.get("error"):
+            st.error(f"`{connector_name}.yml` could not be loaded, and a bot using this account will "
+                     f"fail to start until it is fixed or deleted: {credential_details['error']}")
         cols = st.columns(columns_spec, vertical_alignment="bottom")
 
         with cols[0]:
@@ -215,7 +218,12 @@ def accounts_section():
             if st.button("🗑️", key=f"delete_{account}"):
                 client.accounts.delete_account(account)
                 st.rerun()
-        account_credentials = client.accounts.get_account_credentials_details(account)
+        try:
+            account_credentials = client.accounts.get_account_credentials_details(account)
+        except Exception as e:
+            st.error(f"Failed to load credentials for {account}: {e}")
+            st.markdown("---")
+            continue
         if account_credentials:
             for credential_details in account_credentials:
                 render_credential_row(account, credential_details)

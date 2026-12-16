@@ -7,6 +7,35 @@ def _get(default_config: dict, key: str, fallback):
     return fallback if value is None else value
 
 
+POSITION_MODE_OPTIONS = ["ONEWAY", "HEDGE"]
+MIN_FRACTION = 0.0001
+MIN_ORDER_AMOUNT = 0.01
+FRACTION_STEP = 0.0001
+
+
+def _positive(default_config: dict, key: str, fallback: float, minimum: float) -> float:
+    """Stored value for a field that must be > 0, falling back to the default when the stored
+    value is below the input's minimum (Streamlit raises if a number_input's value < min_value)."""
+    value = float(_get(default_config, key, fallback))
+    if value < minimum:
+        st.warning(f"Saved {key} = {value} is not allowed by the controller (must be greater than 0); "
+                   f"showing the default {fallback} instead.")
+        return fallback
+    return value
+
+
+def _position_mode_index(raw_position_mode) -> int:
+    """Index into POSITION_MODE_OPTIONS for a stored position mode, tolerating 'oneway',
+    'PositionMode.HEDGE', enum members and anything else (which falls back to ONEWAY)."""
+    if isinstance(raw_position_mode, PositionMode):
+        name = raw_position_mode.name
+    elif isinstance(raw_position_mode, str):
+        name = raw_position_mode.strip().upper().removeprefix("POSITIONMODE.")
+    else:
+        name = None
+    return POSITION_MODE_OPTIONS.index(name) if name in POSITION_MODE_OPTIONS else 0
+
+
 def user_inputs() -> dict:
     default_config = st.session_state.get("default_config", {})
 
@@ -27,14 +56,10 @@ def user_inputs() -> dict:
                 "Trading Pair",
                 value=_get(default_config, "trading_pair", "BTC-USDT"),
             )
-            raw_position_mode = default_config.get("position_mode", PositionMode.ONEWAY)
-            position_mode_name = (
-                raw_position_mode if isinstance(raw_position_mode, str) else raw_position_mode.name
-            )
             position_mode = st.selectbox(
                 "Position Mode",
-                options=["ONEWAY", "HEDGE"],
-                index=["ONEWAY", "HEDGE"].index(position_mode_name),
+                options=POSITION_MODE_OPTIONS,
+                index=_position_mode_index(default_config.get("position_mode", PositionMode.ONEWAY)),
             )
         with c3:
             total_amount_quote = st.number_input(
@@ -46,8 +71,8 @@ def user_inputs() -> dict:
             )
             order_amount_quote = st.number_input(
                 "Order Amount per Leg (Quote)",
-                min_value=0.0,
-                value=float(_get(default_config, "order_amount_quote", 100.0)),
+                min_value=MIN_ORDER_AMOUNT,
+                value=_positive(default_config, "order_amount_quote", 100.0, MIN_ORDER_AMOUNT),
                 help="Each leg risks this much quote, independent of total_amount_quote.",
             )
         entry_mode_options = ["both_oco", "long_only", "short_only"]
@@ -70,16 +95,18 @@ def user_inputs() -> dict:
         with c1:
             take_profit = st.number_input(
                 "Take Profit",
-                min_value=0.0,
-                value=float(_get(default_config, "take_profit", 0.005)),
+                min_value=MIN_FRACTION,
+                value=_positive(default_config, "take_profit", 0.005, MIN_FRACTION),
+                step=FRACTION_STEP,
                 format="%.4f",
                 help="Distance from the fill price to the take-profit exit, as a fraction (0.005 = 0.5%).",
             )
         with c2:
             stop_loss = st.number_input(
                 "Stop Loss",
-                min_value=0.0,
-                value=float(_get(default_config, "stop_loss", 0.005)),
+                min_value=MIN_FRACTION,
+                value=_positive(default_config, "stop_loss", 0.005, MIN_FRACTION),
+                step=FRACTION_STEP,
                 format="%.4f",
                 help="Distance from the fill price to the stop-loss exit, and also the distance "
                      "from the reference price to the next entry trigger.",
@@ -141,6 +168,7 @@ def user_inputs() -> dict:
                 "Requote Threshold",
                 min_value=0.0,
                 value=float(_get(default_config, "stop_loss_requote_pct", 0.0005)),
+                step=FRACTION_STEP,
                 format="%.4f",
                 help="Price move (fraction) needed before the chasing order is requoted.",
             )
@@ -149,6 +177,7 @@ def user_inputs() -> dict:
                 "Max Drift",
                 min_value=0.0,
                 value=float(_get(default_config, "stop_loss_max_drift_pct", 0.001)),
+                step=FRACTION_STEP,
                 format="%.4f",
                 help="Max distance (fraction) the chasing order is allowed to drift from the touch.",
             )
@@ -219,12 +248,16 @@ def user_inputs() -> dict:
             )
             max_loss_pct = None
             if max_loss_pct_enabled:
-                max_loss_pct = st.number_input(
+                max_loss_percent = st.number_input(
                     "Max Loss (% of Total Amount)",
                     min_value=0.0,
-                    value=float(_get(default_config, "max_loss_pct", 0.1)),
-                    format="%.4f",
+                    value=float(_get(default_config, "max_loss_pct", 0.1)) * 100,
+                    step=1.0,
+                    format="%.2f",
+                    help="Enter a percentage: 10 means stop opening legs once losses reach 10% of "
+                         "Total Amount. Saved in the config as a fraction (10 → 0.1).",
                 )
+                max_loss_pct = round(max_loss_percent / 100, 8)
         st.caption(
             "Both may be set — whichever loss threshold is reached first stops new legs from opening."
         )
