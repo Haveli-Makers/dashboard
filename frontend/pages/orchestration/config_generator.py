@@ -25,6 +25,7 @@ CONFIG_PAGES: Dict[str, ConfigMetadata] = {
     "Spreadkiller": {"module": "frontend.pages.config.spreadkiller.app", "slug": "spreadkiller", "icon": "🦈"},
     "Orderbook Backtest": {"module": "frontend.pages.config.orderbook_backtest.app", "slug": "orderbook_backtest", "icon": "📒"},
     "Simple Grid": {"module": "frontend.pages.config.simple_grid.app", "slug": "simple_grid", "icon": "🔳"},
+    "Cross Arb": {"module": "frontend.pages.config.cross_arb.app", "slug": "cross_arb", "icon": "⚖️"},
 }
 
 DEFAULT_CONFIG_NAME = "Grid Strike"

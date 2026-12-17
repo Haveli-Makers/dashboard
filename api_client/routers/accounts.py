@@ -38,10 +38,10 @@ class AccountsRouter(BaseRouter):
         pem = response["public_key"].encode()
         return serialization.load_pem_public_key(pem)
 
-    def _encrypt_value(self, public_key, value: str) -> str:
-        """RSA-OAEP/SHA-256 encrypt a string and return base64-encoded ciphertext."""
+    @staticmethod
+    def _encrypt_bytes(public_key, data: bytes) -> str:
         ciphertext = public_key.encrypt(
-            value.encode(),
+            data,
             padding.OAEP(
                 mgf=padding.MGF1(algorithm=hashes.SHA256()),
                 algorithm=hashes.SHA256(),
@@ -49,6 +49,19 @@ class AccountsRouter(BaseRouter):
             ),
         )
         return base64.b64encode(ciphertext).decode()
+
+    def _encrypt_value(self, public_key, value: str):
+        """RSA-OAEP/SHA-256 encrypt a string and return base64-encoded ciphertext.
+
+        One OAEP/SHA-256 block holds key_bytes - 66 bytes (190 for a 2048-bit key). A longer value, such as
+        several comma-separated API keys, is sent as a list of ciphertexts, one per chunk; the server
+        decrypts them in order and joins them.
+        """
+        data = value.encode()
+        max_chunk = public_key.key_size // 8 - 2 * hashes.SHA256.digest_size - 2
+        if len(data) <= max_chunk:
+            return self._encrypt_bytes(public_key, data)
+        return [self._encrypt_bytes(public_key, data[i:i + max_chunk]) for i in range(0, len(data), max_chunk)]
 
     async def add_credential(
         self,
