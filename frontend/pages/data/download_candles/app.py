@@ -8,7 +8,6 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from api_client.audit import audit_logged
 from frontend.candles import (
     candles_error,
     fetch_candles,
@@ -140,14 +139,6 @@ if get_data_button:
             st.error("Please enter at least one trading pair.")
         st.stop()
 
-    with audit_logged():
-        candles = backend_api_client.market_data.get_historical_candles(
-            connector_name=connector,
-            trading_pair=trading_pairs,
-            interval=interval,
-            start_time=int(start_datetime.timestamp()),
-            end_time=int(end_datetime.timestamp())
-        )
     candles_by_pair = {}
     errors = list(format_errors)
     progress = st.progress(0.0, text="Fetching candles...")

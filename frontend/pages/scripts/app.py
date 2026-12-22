@@ -50,22 +50,23 @@ def get_config_names(configs):
 
 
 def get_script_config_template(script_name):
-    with audit_logged(False):
-        try:
-            template_response = backend_api_client.scripts.run_script({"script_name": script_name, "config": {}})
-            if isinstance(template_response, dict) and template_response.get("status") == "requires_config":
-                return template_response.get("config", {})
-        except Exception as exc:
-            st.warning(f"Failed to fetch config template from /scripts/run for {script_name}: {exc}")
-
-        try:
-            template = backend_api_client.scripts.get_script_config_template(script_name)
-            if isinstance(template, dict) and template.get("status") == "requires_config":
+    template_error = None
+    try:
+        template = backend_api_client.scripts.get_script_config_template(script_name)
+        if isinstance(template, dict):
+            if template.get("status") == "requires_config":
                 return template.get("config", {})
-            return template if isinstance(template, dict) else {}
-        except Exception as exc:
-            st.warning(f"Failed to fetch config template for {script_name}: {exc}")
-            return {}
+            return template
+    except Exception as exc:
+        template_error = exc
+
+    try:
+        template_response = backend_api_client.scripts.run_script({"script_name": script_name, "config": {}})
+        if isinstance(template_response, dict) and template_response.get("status") == "requires_config":
+            return template_response.get("config", {})
+    except Exception as exc:
+        st.warning(f"Failed to fetch config template for {script_name}: {template_error or exc}")
+    return {}
 
 
 def build_config_from_template(template):
@@ -392,8 +393,7 @@ with scheduled_tab:
                     st.info("This schedule has no editable config file.")
                 else:
                     try:
-                        with audit_logged():
-                            current_config = backend_api_client.scripts.get_script_config(config_name)
+                        current_config = backend_api_client.scripts.get_script_config(config_name)
                     except Exception as exc:
                         st.error(f"Failed to load config: {exc}")
                         current_config = {}
