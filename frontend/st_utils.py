@@ -5,7 +5,6 @@ from typing import Optional, Union
 
 import pandas as pd
 import streamlit as st
-import streamlit_authenticator as stauth
 import yaml
 from streamlit.commands.page_config import InitialSideBarState, Layout
 from streamlit.errors import StreamlitAuthError
