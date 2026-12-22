@@ -1,6 +1,7 @@
 import json
 import re
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 import streamlit as st
@@ -98,22 +99,58 @@ def build_saved_script_config(script_name, config):
     return saved_config
 
 
-_OPTION_LIST_RE = re.compile(r"\(([^()]+)\)\s*:?\s*$")
-_OPTION_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+_TRAILING_PARENTHETICAL_RE = re.compile(r"\s*\(([^()]*)\)\s*:?\s*$")
 
 
-def extract_prompt_options(prompt):
-    """Pull a dropdown option list out of prompts like '... (binance, kucoin, ...):'."""
-    match = _OPTION_LIST_RE.search(prompt)
+def strip_trailing_parenthetical(prompt, explicit_options=None):
+    """Drop a trailing '(...)' hint from a prompt"""
+    match = _TRAILING_PARENTHETICAL_RE.search(prompt)
     if not match:
-        return prompt, None
-    tokens = [token.strip() for token in match.group(1).split(",")]
-    if len(tokens) < 2 or not all(_OPTION_TOKEN_RE.match(token) for token in tokens):
-        return prompt, None
+        return prompt
+    if explicit_options:
+        tokens = [token.strip() for token in match.group(1).split(",") if token.strip()]
+        if not tokens or not all(token in explicit_options for token in tokens):
+            return prompt
     label = prompt[:match.start()].rstrip()
     if prompt.rstrip().endswith(":"):
         label += ":"
-    return label, tokens
+    return label
+
+
+def _coerce_for_compare(value, annotation):
+    """Coerce a value to a comparable type based on the field's annotation."""
+    annotation = (annotation or "").lower()
+    text = str(value).strip()
+    if "bool" in annotation:
+        return text.lower() in ("true", "1", "yes", "on")
+    if "decimal" in annotation or "float" in annotation:
+        try:
+            return Decimal(text)
+        except (InvalidOperation, ValueError):
+            return text.lower()
+    if "int" in annotation:
+        try:
+            return int(Decimal(text))
+        except (InvalidOperation, ValueError):
+            return text.lower()
+    return text.lower()
+
+
+def is_field_visible(field_info, config_template, config, overrides=None):
+    """Evaluate a field's visible_when conditions against the values chosen so far."""
+    for other_field, allowed_values in (field_info.get("visible_when") or {}).items():
+        if other_field in config:
+            current = config[other_field]
+        elif overrides and other_field in overrides:
+            current = overrides[other_field]
+        else:
+            current = config_template.get(other_field, {}).get("default")
+        annotation = config_template.get(other_field, {}).get("annotation", "")
+        current_value = _coerce_for_compare(current, annotation)
+        allowed = [_coerce_for_compare(v, annotation) for v in allowed_values]
+        if current_value not in allowed:
+            return False
+    return True
 
 
 def render_config_inputs(config_template, prefix="config", overrides=None):
@@ -121,28 +158,59 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
     for field_name, field_info in config_template.items():
         if "prompt" not in field_info or field_info.get("show_on_dashboard") is False:
             continue
-        default = overrides.get(field_name, field_info.get("default")) if overrides else field_info.get("default")
+
+        persist_key = f"{prefix}_{field_name}__persist"
+        if persist_key in st.session_state:
+            default = st.session_state[persist_key]
+        elif overrides and field_name in overrides:
+            default = overrides.get(field_name)
+        else:
+            default = field_info.get("default")
+
+        if not is_field_visible(field_info, config_template, config, overrides):
+            config[field_name] = default
+            continue
         annotation = field_info.get("annotation", "")
         prompt = field_info.get("prompt", field_name)
 
-        label, options = extract_prompt_options(prompt) if "str" in annotation or not annotation else (prompt, None)
+        input_type = field_info.get("input_type")
+        explicit_options = field_info.get("options")
 
-        if options:
+        if input_type == "multiselect" and explicit_options:
+            if isinstance(default, (list, tuple)):
+                default_list = [str(v).strip() for v in default]
+            elif default:
+                default_list = [v.strip() for v in str(default).split(",") if v.strip()]
+            else:
+                default_list = []
+            selected = st.multiselect(
+                strip_trailing_parenthetical(prompt, explicit_options),
+                options=explicit_options,
+                default=[v for v in default_list if v in explicit_options],
+                key=f"{prefix}_{field_name}"
+            )
+            config[field_name] = ",".join(selected)
+            st.session_state[persist_key] = config[field_name]
+            continue
+
+        if input_type == "select" and explicit_options:
             default_str = str(default) if default is not None else ""
-            index = options.index(default_str) if default_str in options else 0
+            index = explicit_options.index(default_str) if default_str in explicit_options else 0
             config[field_name] = st.selectbox(
-                label,
-                options=options,
+                strip_trailing_parenthetical(prompt, explicit_options),
+                options=explicit_options,
                 index=index,
                 key=f"{prefix}_{field_name}"
             )
-        elif "int" in annotation:
-            if "int" in annotation:
-                config[field_name] = st.number_input(
-                    prompt,
-                    value=int(default) if default is not None else 0,
-                    key=f"{prefix}_{field_name}"
-                )
+            st.session_state[persist_key] = config[field_name]
+            continue
+
+        if "int" in annotation:
+            config[field_name] = st.number_input(
+                prompt,
+                value=int(default) if default is not None else 0,
+                key=f"{prefix}_{field_name}"
+            )
         elif "str" in annotation:
             config[field_name] = st.text_input(
                 prompt,
@@ -156,9 +224,9 @@ def render_config_inputs(config_template, prefix="config", overrides=None):
                 value=str(default) if default is not None else "",
                 key=f"{prefix}_{field_name}"
             )
+        st.session_state[persist_key] = config[field_name]
     return config
 
-import json
 
 def render_output(result):
     status = result.get("status", "unknown")
