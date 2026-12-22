@@ -3,6 +3,7 @@ import asyncio
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
 
+from . import audit
 from .client import HummingbotAPIClient
 
 if TYPE_CHECKING:
@@ -49,7 +50,7 @@ class SyncHummingbotAPIClient:
         base_url: str = "http://localhost:8000",
         username: str = "admin",
         password: str = "admin",
-        timeout: Optional[float] = None
+        timeout: Optional[float] = None,
     ):
         """Initialize the sync client with connection parameters.
 
@@ -103,7 +104,7 @@ class SyncHummingbotAPIClient:
             self._base_url,
             self._username,
             self._password,
-            timeout=timeout_obj
+            timeout=timeout_obj,
         )
 
         # Initialize based on whether we created the loop
@@ -189,9 +190,11 @@ class SyncRouterWrapper:
                     # Using existing loop, must use run_coroutine_threadsafe
                     import concurrent.futures
                     future = concurrent.futures.Future()
+                    audit_values = audit.snapshot()
 
                     async def wrapper():
                         try:
+                            audit.restore(audit_values)
                             result = await attr(*args, **kwargs)
                             future.set_result(result)
                         except Exception as e:

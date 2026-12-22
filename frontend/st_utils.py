@@ -10,6 +10,7 @@ from streamlit.commands.page_config import InitialSideBarState, Layout
 from streamlit.errors import StreamlitAuthError
 from yaml import SafeLoader
 
+from api_client.audit import set_audit_user
 from CONFIG import AUTH_SYSTEM_ENABLED, GOOGLE_ALLOWED_DOMAIN, GOOGLE_SSO_ENABLED
 from frontend.pages.permissions import filter_sections, main_page, private_pages, public_pages
 
@@ -272,6 +273,7 @@ def _sync_google_login() -> bool:
     st.session_state.authentication_status = True
     st.session_state.login_method = "google"
     st.session_state.username = email
+    st.session_state.user_email = email
     st.session_state.name = user.name or email
     return True
 
@@ -301,7 +303,7 @@ def get_backend_api_client():
             client = SyncHummingbotAPIClient(
                 base_url=base_url,
                 username=username,
-                password=password
+                password=password,
             )
             # Initialize the client using context manager
             client.__enter__()
@@ -322,19 +324,21 @@ def get_backend_api_client():
 
 
 def _clear_google_auth_state():
-    for key in ("authentication_status", "login_method", "username", "name"):
+    for key in ("authentication_status", "login_method", "username", "user_email", "name"):
         st.session_state.pop(key, None)
 
 
 def sign_out():
     _clear_google_auth_state()
     st.session_state.pop("google_access_denied_email", None)
+    set_audit_user(None)
     st.logout()
 
 
 def auth_system():
     visible_sections = _get_selected_server().get('visible_sections')
     if not AUTH_SYSTEM_ENABLED:
+        set_audit_user(None)
         render_server_selector()
         return filter_sections({
             "Main": main_page(),
@@ -344,7 +348,10 @@ def auth_system():
 
     _sync_google_login()
 
-    if st.session_state.get("authentication_status", False):
+    authenticated = st.session_state.get("authentication_status", False)
+    set_audit_user(st.session_state.get("user_email") if authenticated else None)
+
+    if authenticated:
         render_server_selector()
         if st.sidebar.button("Logout"):
             sign_out()

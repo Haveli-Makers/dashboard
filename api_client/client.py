@@ -26,7 +26,7 @@ class HummingbotAPIClient:
         base_url: str = "http://localhost:8000",
         username: str = "admin",
         password: str = "admin",
-        timeout: Optional[aiohttp.ClientTimeout] = None
+        timeout: Optional[aiohttp.ClientTimeout] = None,
     ):
         self.base_url = base_url.rstrip('/')
         self.auth = aiohttp.BasicAuth(username, password)
