@@ -13,6 +13,38 @@ initialize_st_page(title="Credentials", icon="🔑")
 client = get_backend_api_client()
 NUM_COLUMNS = 4
 
+ROTATING_KEY_CONNECTORS = {
+    "wazirx": ("wazirx_api_key", "wazirx_api_secret", 5),
+}
+
+
+def render_rotating_keys(connector_name: str, key_field: str, secret_field: str, max_keys: int):
+    """One row per key/secret pair. Returns (joined keys, joined secrets, errors)."""
+    st.markdown("**API keys**")
+    st.caption(f"Add up to {max_keys} keys from the same account. Requests rotate across them; "
+               "a key the exchange rejects is taken out of rotation.")
+    count = st.number_input("Number of API keys", min_value=1, max_value=max_keys, step=1, value=1,
+                            key=f"{connector_name}_key_count")
+    keys, secrets = [], []
+    for i in range(int(count)):
+        c_key, c_secret = st.columns(2)
+        with c_key:
+            keys.append(st.text_input(f"API key {i + 1}", type="password",
+                                      key=f"{connector_name}_{key_field}_{i}").strip())
+        with c_secret:
+            secrets.append(st.text_input(f"API secret {i + 1}", type="password",
+                                         key=f"{connector_name}_{secret_field}_{i}").strip())
+
+    errors = []
+    if not all(keys + secrets):
+        errors.append("Every API key needs its secret, and neither can be blank.")
+    if any("," in value for value in keys + secrets):
+        errors.append("Enter one key or secret per box, without commas.")
+    filled = [key for key in keys if key]
+    if len(set(filled)) != len(filled):
+        errors.append("Each API key can be entered only once.")
+    return ",".join(keys), ",".join(secrets), errors
+
 
 def get_all_connectors_config_map():
     # Get fresh client instance inside cached function
@@ -40,6 +72,9 @@ def render_credential_row(account_name: str, credential_details: dict[str, Any])
     row_key = f"{account_name}_{connector_name}_{alias or 'master'}"
 
     with st.container(border=True):
+        if credential_details.get("error"):
+            st.error(f"`{connector_name}.yml` could not be loaded, and a bot using this account will "
+                     f"fail to start until it is fixed or deleted: {credential_details['error']}")
         cols = st.columns(columns_spec, vertical_alignment="bottom")
 
         with cols[0]:
@@ -59,14 +94,22 @@ def render_credential_row(account_name: str, credential_details: dict[str, Any])
                 key=f"{row_key}_type",
             )
 
+        rotating_fields = ROTATING_KEY_CONNECTORS.get(connector_name, ())[:2]
         if parameter_items:
             for index, (parameter_name, parameter_value) in enumerate(parameter_items, start=2):
+                label = parameter_name.replace("_", " ").title()
+                value = str(parameter_value) if parameter_value is not None else ""
+                if parameter_name in rotating_fields and "," in value:
+                    parts = [part.strip() for part in value.split(",")]
+                    label = f"{label} ({len(parts)})"
+                    value = ", ".join(parts)
                 with cols[index]:
                     st.text_input(
-                        parameter_name.replace("_", " ").title(),
-                        value=str(parameter_value),
+                        label,
+                        value=value,
                         disabled=True,
                         key=f"{row_key}_{parameter_name}",
+                        help=value if parameter_name in rotating_fields else None,
                     )
         else:
             with cols[2]:
@@ -122,9 +165,21 @@ def add_credentials_section():
 
     st.write(f"Provide details for {connector_name}:")
     config_inputs = {}
+    key_errors = []
+
+    rotating = ROTATING_KEY_CONNECTORS.get(connector_name)
+    if rotating and rotating[0] in config_map and rotating[1] in config_map:
+        key_field, secret_field, max_keys = rotating
+        config_inputs[key_field], config_inputs[secret_field], key_errors = render_rotating_keys(
+            connector_name, key_field, secret_field, max_keys)
+        other_fields = [config for config in config_map if config not in (key_field, secret_field)]
+        if other_fields:
+            st.markdown("**Other settings**")
+    else:
+        other_fields = list(config_map)
 
     cols = st.columns(NUM_COLUMNS)
-    for i, config in enumerate(config_map):
+    for i, config in enumerate(other_fields):
         with cols[i % (NUM_COLUMNS - 1)]:
             config_inputs[config] = st.text_input(config, type="password", key=f"{connector_name}_{config}")
 
@@ -132,6 +187,9 @@ def add_credentials_section():
         if st.button("Submit Credentials"):
             if credential_type == "Sub-account" and not alias:
                 st.error("Please provide an alias for the sub-account credential.")
+            elif key_errors:
+                for error in key_errors:
+                    st.error(error)
             else:
                 if account_name not in accounts:  # type: ignore
                     client.accounts.add_account(account_name)
@@ -160,7 +218,12 @@ def accounts_section():
             if st.button("🗑️", key=f"delete_{account}"):
                 client.accounts.delete_account(account)
                 st.rerun()
-        account_credentials = client.accounts.get_account_credentials_details(account)
+        try:
+            account_credentials = client.accounts.get_account_credentials_details(account)
+        except Exception as e:
+            st.error(f"Failed to load credentials for {account}: {e}")
+            st.markdown("---")
+            continue
         if account_credentials:
             for credential_details in account_credentials:
                 render_credential_row(account, credential_details)

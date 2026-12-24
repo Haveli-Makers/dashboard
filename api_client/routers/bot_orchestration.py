@@ -216,7 +216,8 @@ class BotOrchestrationRouter(BaseRouter):
             controllers_config: List[str],
             max_global_drawdown_quote: Optional[float] = None,
             max_controller_drawdown_quote: Optional[float] = None,
-            image: str = "hummingbot/hummingbot:latest"
+            image: str = "hummingbot/hummingbot:latest",
+            connector_accounts: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Deploy a V2 strategy with controllers by generating the script config and creating the instance.
@@ -229,6 +230,8 @@ class BotOrchestrationRouter(BaseRouter):
             max_global_drawdown_quote: Maximum allowed global drawdown in quote asset (usually USDT)
             max_controller_drawdown_quote: Maximum allowed per-controller drawdown in quote asset
             image: Docker image for the Hummingbot instance
+            connector_accounts: Sub-account to trade from, per connector, e.g. {"coindcx": "org1"}
+                trades coindcx from the profile's coindcx__org1.yml; connectors not listed use master
 
         Returns:
             Dictionary with deployment response and generated configuration details
@@ -252,6 +255,8 @@ class BotOrchestrationRouter(BaseRouter):
             controller_deployment["max_global_drawdown_quote"] = max_global_drawdown_quote
         if max_controller_drawdown_quote is not None:
             controller_deployment["max_controller_drawdown_quote"] = max_controller_drawdown_quote
+        if connector_accounts:
+            controller_deployment["connector_accounts"] = connector_accounts
 
         return await self._post("/bot-orchestration/deploy-v2-controllers", json=controller_deployment)
 
