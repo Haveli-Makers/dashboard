@@ -11,8 +11,9 @@ The reader's axis ranges also come back to the page and are kept in st.session_s
 tab switch) starts from them while the revision is unchanged. A button in the chart's toolbar shows it full screen.
 
 plotly.js comes from the installed plotly package, the version plotly.py writes figures for: it is copied next to
-index.html into a cache folder when this module loads. Nothing is loaded from the internet.
+index.html into a new private folder when this module loads. Nothing is loaded from the internet.
 """
+import atexit
 import json
 import os
 import shutil
@@ -28,13 +29,16 @@ _SOURCE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _build_dir() -> str:
-    """The folder Streamlit serves the component from: index.html, and plotly.js from the plotly package."""
-    target = os.path.join(tempfile.gettempdir(), f"live_plotly_{plotly.__version__}")
-    os.makedirs(target, exist_ok=True)
+    """
+    The folder Streamlit serves the component from: index.html, and plotly.js from the plotly package. It is new each
+    time, and only this user can open it: in a folder with a known name, another user of the machine could put their
+    own script first. It is removed when the server stops.
+    """
+    target = tempfile.mkdtemp(prefix="live_plotly_")
+    atexit.register(shutil.rmtree, target, ignore_errors=True)
     shutil.copyfile(os.path.join(_SOURCE, "index.html"), os.path.join(target, "index.html"))
-    library = os.path.join(target, "plotly.min.js")
-    if not os.path.exists(library):
-        shutil.copyfile(os.path.join(os.path.dirname(plotly.__file__), "package_data", "plotly.min.js"), library)
+    shutil.copyfile(os.path.join(os.path.dirname(plotly.__file__), "package_data", "plotly.min.js"),
+                    os.path.join(target, "plotly.min.js"))
     return target
 
 

@@ -50,11 +50,11 @@ chose to monitor exchange accounts first, so the account page is the one in the 
      order as a see-through line at its price from when it was seen open until it was filled or cancelled (a step
      where its price changed), and fills as triangles (off at first). Hovering lists the orders open at that moment,
      nearest first,
-     with each one's distance from the best bid or ask and its amount. Below it, every open order on the account now:
-     pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids. The
+     with each one's distance from the best bid or ask and its amount. Below it, every open order on the watched pairs
+     now: pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids. The
      client order id hints at who placed it: on CoinDCX, our hummingbot bots' ids start with `haveli-`.
    - **Fills**: the account's trades in the range, newest first, with a summary per pair (bought, spent, sold,
-     received, fees).
+     received, and fees per asset).
    - **Market data**: the watched pairs' best bid and best ask over time (mid as a chip to add), spread, and depth
      within 1% of mid; a line says when the order book last changed and the longest it stayed unchanged in the range.
    - **Compare**: pick up to three series of one pair to see on one time axis. Prices (best bid, best ask, mid, buy
@@ -73,12 +73,14 @@ chose to monitor exchange accounts first, so the account page is the one in the 
      and ± 0.2% spread the lines further apart; All orders fits every order. Orders outside the view are named under
      the chart. To stretch time, pick a shorter range (down to 1 second).
    - The hover answers wherever the pointer is, with the values in effect at that moment.
-   - Inside a chart: drag a box to zoom, drag an axis's end to stretch that axis, or use the mouse wheel. Your view
-     stays through refreshes and tab switches; double-click goes back to the page's view.
+   - Inside a chart: drag a box to zoom, drag an axis's end to stretch that axis, or use the mouse wheel. The axes you
+     moved stay as you set them through refreshes and tab switches, and the others keep following the data;
+     double-click goes back to the page's view.
    - **Full screen**: the last button in a chart's toolbar (top right, on hover) shows the chart on the whole screen.
      It keeps updating there; Esc or the button again leaves it. Tables have Streamlit's own full-screen button.
 
-Times are IST. Values are in each pair's quote currency (INR, USDT, …).
+Times are IST. Values are in each pair's quote currency (INR, USDT, …). A fee names its asset where the exchange gives
+it; CoinDCX doesn't, and charges its fees in the quote currency.
 
 ## How it reads the data
 
@@ -94,13 +96,17 @@ Times are IST. Values are in each pair's quote currency (INR, USDT, …).
 - **Short-lived orders can be missed over REST.** Without an account stream, an order that lives shorter than the
   monitor's update interval (5 s by default) may never show under Open orders. Its fills still show. With the stream
   (CoinDCX), every order change is written as it arrives.
-- **Orders chart and Compare cover the watched pairs.** The account monitor writes order rows and market data only
-  for the pairs in its config.
+- **Open orders, the orders chart and Compare cover the watched pairs.** The account monitor writes order rows and
+  market data only for the pairs in its config. An order on another pair doesn't show, but the funds it holds do, as
+  In orders under Balances.
+- **5,000 fills at once.** The Fills tab reads the newest 5,000 fills of the range, the most the api-server sends, and
+  warns when there may be more, because the totals are then too low.
 - **Colours** were checked for colour-blind readers on the dark theme (each chart's colours against each other).
 - **Charts are drawn by our own component** (`frontend/components/live_plotly`). Streamlit 1.62's `st.plotly_chart`
   identifies a chart by its whole figure, so new data means a brand-new chart and the reader's zoom is lost on every
   refresh. The component keeps the chart and updates it in place (Plotly.react), and lays the reader's view over each
-  update. It uses plotly.js from the installed plotly package, so nothing loads from the internet.
+  update, for the axes they moved. It uses plotly.js from the installed plotly package, copied into a private temporary
+  folder at each start, so nothing loads from the internet.
 - **Long ranges show sampled orders.** From 1 hour up, the api-server sends each order once per step (10 s for an
   hour, 1 minute for 6 hours, 4 minutes for 24 hours, 12 minutes for 3 days) instead of every change: the CoinDCX
   account we watch writes about 25,000 order rows an hour, far too many to send and draw on every refresh. An order

@@ -23,10 +23,11 @@
 <script>
   "use strict";
   const chart = document.getElementById("chart");
-  const AXIS_CHANGE = /^[xy]axis\d*\.(range|autorange)/;
+  const AXIS_CHANGE = /^([xy]axis\d*)\.(range|autorange)/;
   let last = null;          // the latest render message's args and theme, to draw again
   let revision = null;      // the revision of the chart on screen
-  let readerView = null;    // {axis: [from, to]} the reader set, laid over each update; null: the page's own view
+  let readerView = null;    // {axis: [from, to]} for the axes the reader moved, laid over each update; null: none
+  let resets = 0;           // how many times the reader went back to the page's view
   let frameHeight = 0;
   let reportTimer = null;
   const FULL_SCREEN = {width: 24, height: 24,
@@ -74,13 +75,16 @@
     return layout;
   }
 
-  function axisRanges() {
+  // The reader's view after they moved some axes. Only those are kept: the others go on following the page, which sets
+  // the price axis's range from the newest data. An axis set back to autorange (the toolbar's Autoscale) is let go.
+  function viewWith(moved) {
     const full = chart._fullLayout || {};
-    const ranges = {};
-    for (const name of Object.keys(full).filter(name => /^[xy]axis\d*$/.test(name))) {
-      if (!full[name].autorange && full[name].range) ranges[name] = full[name].range.slice();
+    const ranges = Object.assign({}, readerView);
+    for (const name of moved) {
+      if (full[name] && full[name].range && !full[name].autorange) ranges[name] = full[name].range.slice();
+      else delete ranges[name];
     }
-    return ranges;
+    return Object.keys(ranges).length ? ranges : null;
   }
 
   function report() {  // once the reader stops zooming or dragging
@@ -91,17 +95,29 @@
 
   function listen() {
     chart.on("plotly_relayout", (update) => {
-      if (!Object.keys(update || {}).some(key => AXIS_CHANGE.test(key))) return;  // a resize, not the reader
-      readerView = axisRanges();
+      const moved = Object.keys(update || {}).map(key => AXIS_CHANGE.exec(key)).filter(Boolean).map(found => found[1]);
+      if (!moved.length) return;  // a resize, not the reader
+      readerView = viewWith(moved);
       report();
     });
     // A double-click goes back to the page's own view. Plotly's own double-click is off: it would "reset" to the
-    // ranges this chart was last drawn with, which hold the reader's view.
-    chart.addEventListener("dblclick", () => {
-      readerView = null;
-      draw();
-      report();
-    });
+    // ranges this chart was last drawn with, which hold the reader's view. The browser's dblclick event can't be used:
+    // with a mouse, plotly covers the page while the button is down, so that event never reaches the chart. So this
+    // looks for the second press (its detail is 2), and waits for its release, which must not end a drag.
+    chart.addEventListener("mousedown", (press) => {
+      if (press.button !== 0 || press.detail !== 2 || press.target.closest(".modebar")) return;
+      window.addEventListener("mouseup", (release) => {
+        const moved = Math.hypot(release.clientX - press.clientX, release.clientY - press.clientY);
+        if (moved < 4) setTimeout(resetView);  // after plotly has dealt with the click
+      }, {capture: true, once: true});
+    }, true);
+  }
+
+  function resetView() {
+    readerView = null;
+    resets += 1;
+    draw();
+    report();
   }
 
   function fullScreen() {
@@ -131,12 +147,18 @@
       const scale = Math.max(args.height - 100, 100) / Math.max(layout.height - 100, 100);
       layout.legend = Object.assign({}, layout.legend, {y: layout.legend.y * scale});
     }
+    // Plotly remembers a moved axis itself while its uirevision stays the same: a new one makes it forget.
+    for (const name of Object.keys(layout).filter(name => /^[xy]axis\d*$/.test(name))) {
+      layout[name].uirevision = `${args.revision} ${resets}`;
+    }
     for (const [name, range] of Object.entries(readerView || {})) {
       layout[name] = Object.assign({}, layout[name] || {}, {range: range, autorange: false});
     }
     document.documentElement.style.background = fullScreen() ?
       ((last.theme && last.theme.backgroundColor) || "#0e1117") : "transparent";
-    const config = Object.assign({responsive: true}, args.config || {}, {doubleClick: false});
+    // No boxes for typing a value at an axis's ends: one click there opens a box, and leaving it holds that axis.
+    const config = Object.assign({responsive: true}, args.config || {},
+                                 {doubleClick: false, showAxisRangeEntryBoxes: false});
     config.modeBarButtonsToAdd = [fullScreen() ? LEAVE_BUTTON : ENTER_BUTTON];
     return Plotly.react(chart, spec.data || [], layout, config);
   }

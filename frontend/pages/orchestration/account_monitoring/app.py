@@ -3,8 +3,8 @@ Account Monitoring: one exchange account's balances, open orders, fills and mark
 hummingbot bot that never trades and holds the account's keys), read through the api-server's /metrics endpoints.
 
   Balances      what the account holds now per asset (total, available, in orders), and each asset over time
-  Open orders   every open order on the account now, whoever placed it (any bot, or a person), and each order on
-                the price chart: a line at its price for as long as it was open, with the fills
+  Open orders   every open order on the pairs the monitor watches, whoever placed it (any bot, or a person), and each
+                order on the price chart: a line at its price for as long as it was open, with the fills
   Fills         the account's trades in the time range
   Market data   the watched pairs' order books over time: best bid and ask, mid, spread, depth, book age
   Compare       up to three series on one time axis: prices (best bid and ask, mid, order and fill prices) together,
@@ -34,6 +34,7 @@ REFRESH = {"Off": None, "2 s": 2, "5 s": 5, "10 s": 10}
 RANGES = {"1 sec": 1, "5 sec": 5, "30 sec": 30, "1 min": 60, "5 min": 300, "15 min": 900, "1 hour": 3600,
           "6 hours": 6 * 3600, "24 hours": 24 * 3600, "3 days": 3 * 24 * 3600}
 SHORT_RANGE_S = 300
+FILLS_LIMIT = 5000  # the most fills the api-server sends at once
 # The monitor checks the account over REST every 60 s when it follows the stream, and every 5 s otherwise (the
 # defaults): this long without an update means it isn't running.
 STALE_S = {"stream": 150, "rest": 60}
@@ -160,6 +161,12 @@ def fmt_price(value, digits: int) -> str:
     return "–" if number is None else f"{number:,.{digits}f}"
 
 
+def fmt_prices_by_pair(rows: pd.DataFrame) -> List[str]:
+    """A table's prices, each with the decimals that suit its own pair: 9,000,000.00 next to 0.00072000."""
+    digits = {pair: price_digits(prices) for pair, prices in rows.groupby("pair", dropna=False)["price"]}
+    return [fmt_price(price, digits.get(pair) or price_digits([price])) for price, pair in zip(rows["price"], rows["pair"])]
+
+
 def fmt_amount(value) -> str:
     number = num(value)
     return "–" if number is None else (f"{number:,.8f}".rstrip("0").rstrip(".") or "0")
@@ -168,6 +175,18 @@ def fmt_amount(value) -> str:
 def fmt_quote(value, digits: int = 2) -> str:
     number = num(value)
     return "–" if number is None else f"{number:,.{digits}f}"
+
+
+def fmt_asset_amount(value, asset) -> str:
+    """An amount with its asset when the exchange names one: "0.58926 INR"."""
+    shown, asset = fmt_amount(value), text(asset)
+    return f"{shown} {asset}" if asset and shown != "–" else shown
+
+
+def sum_per_asset(values: pd.Series, assets: pd.Series) -> str:
+    """A sum, with its asset when the exchange names one; one sum per asset when there are several."""
+    sums = values.groupby(assets).sum(min_count=1).dropna()
+    return " + ".join(fmt_asset_amount(total, asset) for asset, total in sums.items()) or "–"
 
 
 def legend_below(height: int) -> Dict[str, Any]:
@@ -534,7 +553,8 @@ def status_line(metrics: Any, account: str, exchange: str):
            + (f", {int(num(row.get('stream_gaps')) or 0)} reconnects" if num(row.get("stream_gaps")) else "")
            + "), checked over REST" if mode == "stream" else "read over REST")
     st.caption(f"Account monitor: {how} {duration(age)} ago · {int(num(row.get('assets')) or 0)} assets with a balance"
-               + (f" · {int(num(row.get('open_orders')) or 0)} open orders" if row.get("orders_ok") else "")
+               + (f" · {int(num(row.get('open_orders')) or 0)} open orders on the watched pairs" if row.get("orders_ok")
+                  else "")
                + (f" · couldn't read {', '.join(unread)}" if unread else ""))
 
 
@@ -654,18 +674,17 @@ def orders_view(metrics: Any, account: str, exchange: str, seconds: int):
             else f"read from the exchange {duration(age)} ago")
     orders_chart(metrics, account, exchange, seconds)
     if orders.empty:
-        st.markdown("**Open orders:** none right now.")
-        st.caption(f"The account's open orders, {read}.")
+        st.markdown("**Open orders:** none right now on the watched pairs.")
+        st.caption(f"The account's open orders on the pairs in its monitor's config, {read}.")
         return
     mids = latest_mids(metrics, exchange)
-    digits = price_digits(orders["price"])
     now_ms = pd.Timestamp.now(tz="UTC").timestamp() * 1000
     created = orders["created_ms"] if "created_ms" in orders else pd.Series([None] * len(orders))
     st.markdown(f"**Open orders ({len(orders)})**")
     st.dataframe(pd.DataFrame({
         "Pair": orders["pair"],
         "Side": orders["side"],
-        "Price": orders["price"].map(lambda price: fmt_price(price, digits)),
+        "Price": fmt_prices_by_pair(orders),
         "From mid": [f"{(num(price) / mids[pair] - 1) * 100:+.3f}%" if pair in mids and num(price) else "–"
                      for price, pair in zip(orders["price"], orders["pair"])],
         "Amount": orders["amount"].map(fmt_amount),
@@ -678,8 +697,8 @@ def orders_view(metrics: Any, account: str, exchange: str, seconds: int):
     }), hide_index=True, width="stretch")
     short_lived = ("" if mode == "stream" else " An order that lives shorter than the monitor's update interval may "
                    "never show here; its fills do show under Fills.")
-    st.caption(f"Every open order on the account, {read}, whoever placed it: any bot, or a person. Highest price first."
-               + short_lived)
+    st.caption(f"Every open order on the watched pairs (those in the monitor's config), {read}, whoever placed it: any "
+               "bot, or a person. Highest price first." + short_lived)
 
 
 def orders_chart(metrics: Any, account: str, exchange: str, seconds: int):
@@ -720,38 +739,43 @@ def orders_chart(metrics: Any, account: str, exchange: str, seconds: int):
 
 def fills_view(metrics: Any, account: str, exchange: str, seconds: int):
     try:
-        fills = one_per_trade(frame(call(metrics.get_fills, account=account, exchange=exchange, **window(seconds))))
+        rows = call(metrics.get_fills, account=account, exchange=exchange, limit=FILLS_LIMIT, **window(seconds)) or []
     except MonitoringError as e:
         st.error(str(e))
         return
+    fills = one_per_trade(frame(rows))
     if fills.empty:
         st.info("No fills in this window.")
         return
+    if len(rows) >= FILLS_LIMIT:
+        st.warning(f"Only the newest {FILLS_LIMIT:,} fills are read, and this window may have more, so the totals can be "
+                   "too low. Pick a shorter time range for full totals.")
     fills["time"] = local(fills["time"])
     for column in ("price", "amount", "quote_amount", "fee"):
-        fills[column] = fills[column].map(num) if column in fills else None
+        fills[column] = pd.to_numeric(fills[column].map(num), errors="coerce") if column in fills else np.nan
+    fills["fee_asset"] = fills["fee_asset"].map(text) if "fee_asset" in fills else ""  # where the exchange names it
     summary = []
     for pair, rows in fills.groupby("pair"):
         buys, sells = rows[rows["side"] == "BUY"], rows[rows["side"] == "SELL"]
         summary.append({"Pair": pair, "Fills": len(rows), "Bought": fmt_amount(buys["amount"].sum()),
                         "Spent (quote)": fmt_quote(buys["quote_amount"].sum()), "Sold": fmt_amount(sells["amount"].sum()),
                         "Received (quote)": fmt_quote(sells["quote_amount"].sum()),
-                        "Fees": fmt_amount(rows["fee"].sum())})
+                        "Fees": sum_per_asset(rows["fee"], rows["fee_asset"])})
     st.dataframe(pd.DataFrame(summary), hide_index=True, width="stretch")
-    digits = price_digits(fills["price"])
     st.dataframe(pd.DataFrame({
         "Time": clock(fills["time"]),
         "Pair": fills["pair"],
         "Side": fills["side"],
-        "Price": fills["price"].map(lambda price: fmt_price(price, digits)),
+        "Price": fmt_prices_by_pair(fills),
         "Amount": fills["amount"].map(fmt_amount),
         "Value (quote)": fills["quote_amount"].map(fmt_quote),
-        "Fee": fills["fee"].map(fmt_amount),
+        "Fee": [fmt_asset_amount(fee, asset) for fee, asset in zip(fills["fee"], fills["fee_asset"])],
         "Order id": fills["order_id"].map(text) if "order_id" in fills else "",
         "Trade id": fills["trade_id"].map(text),
     }), hide_index=True, width="stretch")
-    st.caption(f"{len(fills)} fills in this window, newest first, from the exchange's trade history. Values and fees "
-               "are in each pair's quote currency.")
+    st.caption(f"{len(fills):,} fills in this window, newest first, from the exchange's trade history. Values are in each "
+               "pair's quote currency. A fee names its asset where the exchange gives it, and fees are added up per asset "
+               "(CoinDCX doesn't name it: its fees are in the quote currency).")
 
 
 def feed_status(book_age: Any, sample_age: Any) -> str:
