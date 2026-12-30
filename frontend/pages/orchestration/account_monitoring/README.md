@@ -2,8 +2,9 @@
 
 One exchange account's balances, open orders, fills and market data. They come from the account's **account
 monitor**: hummingbot's `account_monitor` script, a bot that never places or cancels an order and holds the account's
-API keys. So the page shows the whole account, whatever acts on it: any bot on that account, or a person. The page
-reads everything through the api-server's `/metrics` endpoints. Times are IST.
+API keys. So the page shows what happens on the account whoever acts on it: any bot on that account, or a person.
+Open orders and market data cover the **watched pairs**, those in the monitor's config. The page reads everything
+through the api-server's `/metrics` endpoints. Times are IST.
 
 ## What it needs
 
@@ -28,10 +29,10 @@ minutes the charts get every row as written, each line starting at the range's s
   them, each of the account's orders as a see-through line at its price from when it was seen open until it was filled
   or cancelled (a step where its price changed), and fills as triangles (off at first). Hovering lists the orders open
   at that moment,
-  nearest first, each with its distance from the best bid or ask and its amount. Then every open order on the account
-  now: pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids.
+  nearest first, each with its distance from the best bid or ask and its amount. Then every open order on the watched
+  pairs now: pair, side, price, distance from mid, amount, filled, value, how long it has been open, and its order ids.
 - **Fills**: the account's trades in the time range, newest first, with a summary per pair (bought, spent, sold,
-  received, fees).
+  received, fees). Fees are added up per asset, where the exchange names a fee's asset.
 - **Market data**: the watched pairs' order books over time: best bid and best ask with the spread shaded (mid as a
   chip to add), spread, and depth within 1% of mid. A line says when the book last changed and the longest it stayed
   unchanged in the range.
@@ -54,8 +55,9 @@ minutes the charts get every row as written, each line starting at the range's s
   chart. The choice stays through refreshes. To stretch time, pick a shorter range (down to 1 second).
 - The hover answers wherever the pointer is, with the values in effect at that moment.
 - Inside a chart, drag a box to zoom, drag the end of an axis to stretch just that axis (the middle of an axis pans
-  it), or use the mouse wheel. Your view stays through refreshes and tab switches while new data keeps coming in;
-  double-click to go back to the page's view. Changing the pair, time range or Price axis starts from the page's view.
+  it), or use the mouse wheel. The axes you moved stay as you set them through refreshes and tab switches, and the
+  others keep following the data; double-click to go back to the page's view. Changing the pair, time range or Price
+  axis starts from the page's view.
 - The last button in a chart's toolbar (top right, on hover) shows the chart full screen; it keeps updating there, and
   Esc or the button again leaves it.
 - The charts are drawn by `frontend/components/live_plotly`, which keeps each chart on the page and updates it in place
@@ -67,8 +69,10 @@ minutes the charts get every row as written, each line starting at the range's s
   Open orders; its fills still show under Fills. With the stream, every order change is written.
 - Open orders need the exchange's "list open orders" call (or its stream) in the connector. CoinDCX has both; other
   exchanges show the tab empty until theirs is added.
-- The orders chart and Compare cover the watched pairs only: the account monitor writes orders and market data for
-  those.
+- Open orders, the orders chart and Compare cover the watched pairs only: the account monitor writes orders and market
+  data for those. An order on another pair doesn't show, but the funds it holds do, as In orders under Balances.
+- The Fills tab reads the newest 5,000 fills of the range. When there may be more it says so, because the totals are
+  then too low: pick a shorter range.
 - From 1 hour up, the orders chart and Compare's order prices show each order sampled on a fixed step (10 s for an
   hour, 1 minute for 6 hours, 4 minutes for 24 hours, 12 minutes for 3 days): a busy account changes its orders too
   often to send and draw every change (the CoinDCX account we watch writes about 25,000 order rows an hour). An order
